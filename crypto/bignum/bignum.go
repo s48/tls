@@ -1,0 +1,366 @@
+// Package bignum implements just enough big-integer arithmetic to verify
+// an RSA signature: modular exponentiation with a small public exponent,
+// and nothing else. It is a Go port of bignum.c from the zeitlos project
+// (sw/apps/web/bignum.c).
+//
+// Deliberately not a general bignum library: no division, no GCD, no
+// primality testing, no signing. Every one of those is needed to create
+// keys or signatures and none of them is needed to check one.
+//
+// Deliberately not constant time: everything this touches during RSA
+// signature verification is PUBLIC -- a public modulus, a public exponent,
+// a signature that arrived over the wire, and a hash of data the attacker
+// already has. There is no secret to leak here, so constant-time discipline
+// buys nothing. That is a claim about this specific use, not about RSA in
+// general: the moment anything here is pointed at a private exponent, it
+// becomes wrong. ModExp requires an odd modulus and documents that rather
+// than growing a "private" flag.
+//
+// Uses Montgomery reduction (CIOS, interleaved multiply-and-reduce) because
+// division is the expensive part of modular exponentiation and Montgomery
+// reduction replaces it with another multiply.
+package bignum
+
+import "errors"
+
+// MaxBits is the largest modulus this package supports: 4096 bits.
+// RSA-2048 is the overwhelming majority of what is on the web, RSA-4096
+// exists on a few roots, and anything larger is not a key this client
+// needs to interoperate with.
+const MaxBits = 4096
+
+// MaxLimbs is MaxBits worth of 32-bit limbs.
+const MaxLimbs = MaxBits / 32
+
+// Int is an arbitrary-precision non-negative integer, up to MaxBits bits.
+// The zero value is the integer 0.
+type Int struct {
+	v [MaxLimbs]uint32 // little-endian limbs
+	n int              // limbs in use
+}
+
+func (a *Int) trim() {
+	for a.n > 0 && a.v[a.n-1] == 0 {
+		a.n--
+	}
+}
+
+// FromBytes decodes a big-endian byte string (as it appears in DER) into
+// an Int. Leading zero bytes are dropped. It returns an error if the
+// value is wider than MaxBits.
+func FromBytes(data []byte) (Int, error) {
+	var a Int
+
+	// Leading zeros carry no value and would otherwise inflate the limb
+	// count -- which matters because DER integers are routinely padded
+	// with one to keep them positive.
+	for len(data) > 0 && data[0] == 0 {
+		data = data[1:]
+	}
+
+	if len(data) > MaxLimbs*4 {
+		return Int{}, errors.New("bignum: value wider than MaxBits")
+	}
+
+	for i, b := range data {
+		byteFromEnd := len(data) - 1 - i
+		a.v[byteFromEnd/4] |= uint32(b) << (8 * uint(byteFromEnd%4))
+	}
+	a.n = (len(data) + 3) / 4
+	a.trim()
+
+	return a, nil
+}
+
+// Bytes encodes a as big-endian bytes, left-padded with zeros to exactly
+// length bytes. It returns an error if the value does not fit, which for
+// a signature check means the result is not a valid encoded message and
+// the caller must reject it rather than truncate it.
+func (a Int) Bytes(length int) ([]byte, error) {
+	need := (a.Bits() + 7) / 8
+	if need > length {
+		return nil, errors.New("bignum: value does not fit in requested length")
+	}
+
+	out := make([]byte, length)
+	for i := 0; i < need; i++ {
+		byteFromEnd := i
+		out[length-1-i] = byte(a.v[byteFromEnd/4] >> (8 * uint(byteFromEnd%4)))
+	}
+	return out, nil
+}
+
+// Bits returns the number of significant bits in a.
+func (a Int) Bits() int {
+	if a.n == 0 {
+		return 0
+	}
+	top := a.v[a.n-1]
+	bits := (a.n - 1) * 32
+	for top != 0 {
+		bits++
+		top >>= 1
+	}
+	return bits
+}
+
+// Cmp returns -1, 0 or 1 as a is less than, equal to, or greater than b.
+func (a Int) Cmp(b Int) int {
+	n := a.n
+	if b.n > n {
+		n = b.n
+	}
+	for i := n - 1; i >= 0; i-- {
+		var x, y uint32
+		if i < a.n {
+			x = a.v[i]
+		}
+		if i < b.n {
+			y = b.v[i]
+		}
+		if x != y {
+			if x < y {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+// -- primitives on raw limb slices ----------------------------------
+//
+// These work on plain []uint32 rather than Int because the Montgomery
+// inner loop needs an n+2-limb accumulator that is not a valid Int.
+
+// limbsSub computes r -= m in place, assuming r >= m, over the low n
+// limbs of each slice. It returns the final borrow, which the caller uses
+// to decide whether the subtraction should have happened at all.
+func limbsSub(r, m []uint32, n int) uint32 {
+	var borrow uint64
+	for i := 0; i < n; i++ {
+		d := uint64(r[i]) - uint64(m[i]) - borrow
+		r[i] = uint32(d)
+		if d>>32 != 0 {
+			borrow = 1
+		} else {
+			borrow = 0
+		}
+	}
+	return uint32(borrow)
+}
+
+func limbsCmp(a, b []uint32, n int) int {
+	for i := n - 1; i >= 0; i-- {
+		if a[i] != b[i] {
+			if a[i] < b[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+// montN0Inv computes -n0^-1 mod 2^32 by Newton iteration, where n0 is the
+// low limb of an odd modulus. Each step doubles the number of correct
+// bits, so five steps take the initial 2 bits of accuracy past 32.
+// Requires n0 to be odd.
+func montN0Inv(n0 uint32) uint32 {
+	x := uint32(1)
+	for i := 0; i < 5; i++ {
+		x *= 2 - n0*x
+	}
+	return 0 - x
+}
+
+// montMul computes out = a * b * R^-1 mod m, where R = 2^(32n), using
+// CIOS (interleaved multiply-and-reduce): one pass, one temporary, no
+// intermediate 2n-limb product to hold. out, a, b and m must each have at
+// least n valid limbs; out may alias a and/or b (the accumulator t is a
+// separate array and is only copied into out at the very end, after a and
+// b have been fully read, exactly as in the original C).
+func montMul(out, a, b, m []uint32, n int, n0inv uint32) {
+	var t [MaxLimbs + 2]uint32
+
+	for i := 0; i < n; i++ {
+		var carry uint32
+
+		// t += a[i] * b
+		for j := 0; j < n; j++ {
+			p := uint64(a[i])*uint64(b[j]) + uint64(t[j]) + uint64(carry)
+			t[j] = uint32(p)
+			carry = uint32(p >> 32)
+		}
+		{
+			s := uint64(t[n]) + uint64(carry)
+			t[n] = uint32(s)
+			t[n+1] += uint32(s >> 32)
+		}
+
+		// t += (t[0] * n0inv) * m, which makes the low limb zero.
+		mi := t[0] * n0inv
+		carry = 0
+		for j := 0; j < n; j++ {
+			p := uint64(mi)*uint64(m[j]) + uint64(t[j]) + uint64(carry)
+			t[j] = uint32(p)
+			carry = uint32(p >> 32)
+		}
+		{
+			s := uint64(t[n]) + uint64(carry)
+			t[n] = uint32(s)
+			t[n+1] += uint32(s >> 32)
+		}
+
+		// shift down one limb
+		for j := 0; j <= n; j++ {
+			t[j] = t[j+1]
+		}
+		t[n+1] = 0
+	}
+
+	// The result is below 2m, so at most one subtraction is needed. The
+	// overflow limb has to be part of that decision: t can exceed m
+	// while its low n limbs compare as smaller.
+	if t[n] != 0 || limbsCmp(t[:n], m[:n], n) >= 0 {
+		limbsSub(t[:n], m[:n], n)
+	}
+
+	copy(out[:n], t[:n])
+}
+
+// ModExp computes out = base^exp mod m.
+//
+// m MUST BE ODD: Montgomery reduction requires it, and every RSA modulus
+// is a product of two odd primes, so this costs nothing in practice -- but
+// it is checked rather than assumed, because a caller that somehow
+// supplies an even modulus would otherwise get a silently wrong answer,
+// and a silently wrong answer here is a signature that verifies when it
+// should not.
+//
+// ModExp returns an error if the modulus is even, zero or wider than
+// MaxBits, or if base is not already less than it. The last is not a
+// convenience check: for an RSA signature, s >= n is invalid, and
+// reducing it instead of refusing would accept something the standard
+// rejects.
+func ModExp(base, exp, m Int) (Int, error) {
+	n := m.n
+
+	if n == 0 {
+		return Int{}, errors.New("bignum: zero modulus")
+	}
+	if m.v[0]&1 == 0 {
+		return Int{}, errors.New("bignum: modulus must be odd")
+	}
+	if n > MaxLimbs {
+		return Int{}, errors.New("bignum: modulus wider than MaxBits")
+	}
+
+	n0inv := montN0Inv(m.v[0])
+
+	// R^2 mod m, needed to move values into Montgomery form.
+	//
+	// Computed by doubling 64n times starting from 1: that reaches
+	// 2^(32n) = R after the first 32n doublings, and R * 2^(32n) = R^2
+	// after the rest. Only shifts, compares and subtracts -- no
+	// division, which is the whole reason for using Montgomery here.
+	//
+	// The obvious shortcut is to write R mod m as R - m, since a single
+	// subtraction lands in range. THAT IS ONLY TRUE WHEN THE TOP BIT OF
+	// THE TOP LIMB IS SET. Every RSA modulus satisfies it -- their bit
+	// lengths are multiples of 8 and the high bit is always on -- but a
+	// modulus like 497 or 2^2000+1 does not, and taking the shortcut
+	// unconditionally silently produces zero for those. The shortcut
+	// below is GUARDED on that bit: it is taken only when the modulus
+	// is normalised, and the general (slower but always correct) path
+	// runs otherwise. An RSA modulus is always normalised; the scalar
+	// fields this package may also be asked to serve are not
+	// necessarily.
+	var rr [2*MaxLimbs + 1]uint32
+	{
+		normalised := m.v[n-1]&0x80000000 != 0
+		var start int
+
+		if normalised {
+			// rr = R - m, computed as (0 - m) in n limbs, which is
+			// exactly 2^(32n) - m.
+			var borrow uint64
+			for j := 0; j < n; j++ {
+				d := uint64(0) - uint64(m.v[j]) - borrow
+				rr[j] = uint32(d)
+				if d>>32 != 0 {
+					borrow = 1
+				} else {
+					borrow = 0
+				}
+			}
+			start = 32 * n
+		} else {
+			rr[0] = 1
+			start = 0
+		}
+
+		// A modulus of 1 makes everything zero and this loop spins
+		// harmlessly; nothing valid reaches here with one.
+		for i := start; i < 64*n; i++ {
+			var carry uint32
+			for j := 0; j < n; j++ {
+				hi := rr[j] >> 31
+				rr[j] = (rr[j] << 1) | carry
+				carry = hi
+			}
+			if carry != 0 || limbsCmp(rr[:n], m.v[:n], n) >= 0 {
+				limbsSub(rr[:n], m.v[:n], n)
+			}
+		}
+	}
+
+	// x = base mod m, in Montgomery form.
+	//
+	// A base at or above the modulus is REFUSED, not reduced: an RSA
+	// signature must satisfy 0 <= s < n, and one that does not is
+	// invalid. Reducing it instead would quietly accept a signature the
+	// standard rejects. Comparing with Cmp (which compares values, not
+	// limb counts) matters here -- comparing limb counts alone would let
+	// through any base occupying the same number of limbs as the
+	// modulus even when numerically larger.
+	if base.Cmp(m) >= 0 {
+		return Int{}, errors.New("bignum: base >= modulus")
+	}
+	var b [MaxLimbs]uint32
+	copy(b[:base.n], base.v[:base.n])
+
+	var x [MaxLimbs]uint32
+	montMul(x[:], b[:], rr[:], m.v[:], n, n0inv)
+
+	// r = 1 in Montgomery form, i.e. R mod m. Obtained the same way
+	// everything else enters Montgomery form: multiply by R^2.
+	var r [MaxLimbs]uint32
+	{
+		var one [MaxLimbs]uint32
+		one[0] = 1
+		montMul(r[:], one[:], rr[:], m.v[:], n, n0inv)
+	}
+
+	// Square-and-multiply, most significant bit first.
+	for bit := exp.Bits() - 1; bit >= 0; bit-- {
+		montMul(r[:], r[:], r[:], m.v[:], n, n0inv)
+		if (exp.v[bit/32]>>(uint(bit)%32))&1 != 0 {
+			montMul(r[:], r[:], x[:], m.v[:], n, n0inv)
+		}
+	}
+
+	// Out of Montgomery form: multiply by 1.
+	{
+		var one [MaxLimbs]uint32
+		one[0] = 1
+		montMul(r[:], r[:], one[:], m.v[:], n, n0inv)
+	}
+
+	var out Int
+	copy(out.v[:n], r[:n])
+	out.n = n
+	out.trim()
+
+	return out, nil
+}
