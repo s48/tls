@@ -138,19 +138,20 @@ const maxNameLen = 96
 func Parse(data []byte) (*Certificate, error) {
 	c := &Certificate{}
 
-	certTLVs, err := ParseTLVs(data)
-	if err != nil || !Tags(certTLVs, TagSequence) {
+	certTLVs, err := ParseTLVs(data, TagSequence)
+	if err != nil {
 		return nil, errors.New("not a DER certificate")
 	}
 	c.Raw = certTLVs[0].Whole
 
 	// Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm,
 	// signatureValue } -- always exactly these three fields, so one
-	// ParseTLVs + Tags call replaces reading each field in turn and
-	// separately checking for trailing data afterward: anything else
-	// in the SEQUENCE shows up as a wrong-length match right here.
-	certParts, err := ParseTLVs(certTLVs[0].Body)
-	if err != nil || !Tags(certParts, TagSequence, TagSequence, TagBitString) {
+	// ParseTLVs call (with the expected tags given to it directly)
+	// replaces reading each field in turn and separately checking
+	// for trailing data afterward: anything else in the SEQUENCE
+	// shows up as a shape mismatch right here.
+	certParts, err := ParseTLVs(certTLVs[0].Body, TagSequence, TagSequence, TagBitString)
+	if err != nil {
 		return nil, errors.New("malformed certificate")
 	}
 	c.TBS = certParts[0].Whole
@@ -166,7 +167,7 @@ func Parse(data []byte) (*Certificate, error) {
 	// it doesn't match.
 	c.Version = 1
 	if 0 < len(tbsFields) && tbsFields[0].Tag == Ctx(0) {
-		if verTLVs, err := ParseTLVs(tbsFields[0].Body); err == nil && Tags(verTLVs, TagInteger) {
+		if verTLVs, err := ParseTLVs(tbsFields[0].Body, TagInteger); err == nil {
 			if n, ok := Uint(verTLVs[0].Body); ok {
 				c.Version = int(n) + 1
 			}
@@ -222,8 +223,8 @@ func Parse(data []byte) (*Certificate, error) {
 	// skipped if present.
 	for _, f := range tbsFields[6:] {
 		if f.Tag == Ctx(3) {
-			extTLVs, err := ParseTLVs(f.Body)
-			if err != nil || !Tags(extTLVs, TagSequence) {
+			extTLVs, err := ParseTLVs(f.Body, TagSequence)
+			if err != nil {
 				return nil, errors.New("malformed extensions")
 			}
 			if err := parseExtensions(c, extTLVs[0].Body); err != nil {
@@ -351,8 +352,8 @@ func parseExtensions(c *Certificate, exts []byte) error {
 
 		switch {
 		case OIDIs(oid, oidBasicConstraints):
-			bcSeq, err := ParseTLVs(val)
-			if err != nil || !Tags(bcSeq, TagSequence) {
+			bcSeq, err := ParseTLVs(val, TagSequence)
+			if err != nil {
 				return errors.New("malformed basicConstraints")
 			}
 			bc, err := ParseTLVs(bcSeq[0].Body)
@@ -373,8 +374,8 @@ func parseExtensions(c *Certificate, exts []byte) error {
 			}
 
 		case OIDIs(oid, oidKeyUsage):
-			kuSeq, err := ParseTLVs(val)
-			if err != nil || !Tags(kuSeq, TagBitString) {
+			kuSeq, err := ParseTLVs(val, TagBitString)
+			if err != nil {
 				return errors.New("malformed keyUsage")
 			}
 			ku := kuSeq[0].Body
@@ -405,8 +406,8 @@ func parseExtensions(c *Certificate, exts []byte) error {
 			}
 
 		case OIDIs(oid, oidSubjectAltName):
-			sanSeq, err := ParseTLVs(val)
-			if err != nil || !Tags(sanSeq, TagSequence) {
+			sanSeq, err := ParseTLVs(val, TagSequence)
+			if err != nil {
 				return errors.New("malformed subjectAltName")
 			}
 			c.HasSAN = true
@@ -430,8 +431,8 @@ func parseExtensions(c *Certificate, exts []byte) error {
 // parseSPKI parses a SubjectPublicKeyInfo for RSA, EC (P-256/P-384),
 // or Ed25519 keys.
 func parseSPKI(c *Certificate, spki []byte) error {
-	spkiFields, err := ParseTLVs(spki)
-	if err != nil || !Tags(spkiFields, TagSequence, TagBitString) {
+	spkiFields, err := ParseTLVs(spki, TagSequence, TagBitString)
+	if err != nil {
 		return errors.New("malformed public key")
 	}
 
@@ -452,12 +453,12 @@ func parseSPKI(c *Certificate, spki []byte) error {
 	case OIDIs(oid, oidRSAEncryption):
 		c.KeyAlg = KeyRSA
 
-		rsaSeq, err := ParseTLVs(payload)
-		if err != nil || !Tags(rsaSeq, TagSequence) {
+		rsaSeq, err := ParseTLVs(payload, TagSequence)
+		if err != nil {
 			return errors.New("malformed RSA public key")
 		}
-		rsaFields, err := ParseTLVs(rsaSeq[0].Body)
-		if err != nil || !Tags(rsaFields, TagInteger, TagInteger) {
+		rsaFields, err := ParseTLVs(rsaSeq[0].Body, TagInteger, TagInteger)
+		if err != nil {
 			return errors.New("malformed RSA public key")
 		}
 		n, e := rsaFields[0].Body, rsaFields[1].Body

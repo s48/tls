@@ -197,13 +197,20 @@ type TLV struct {
 // to remember alongside it: anything in body that didn't fit
 // together as whole elements is caught here.
 //
+// If any tags are given, the result must have exactly these tags, in
+// this order (see Tags), or ParseTLVs itself returns an error --
+// folding the shape check into the parse for the common case of a
+// SEQUENCE whose fields are fixed, so a caller with a fixed shape in
+// mind needs only one call and one error check instead of a
+// ParseTLVs/Tags pair.
+//
 // Parsing a whole SEQUENCE up front like this, rather than reading
 // one element at a time with Next/Expect as its fields are needed,
-// turns a fixed-shape SEQUENCE's field check into a single Tags call
+// turns a fixed-shape SEQUENCE's field check into this single call
 // and a direct index, instead of a chain of Expect calls each
 // carrying its own save-and-restore for a field that might be
 // missing.
-func ParseTLVs(body []byte) ([]TLV, error) {
+func ParseTLVs(body []byte, tags ...byte) ([]TLV, error) {
 	var out []TLV
 	rest := body
 	for !Done(rest) {
@@ -218,10 +225,16 @@ func ParseTLVs(body []byte) ([]TLV, error) {
 		})
 		rest = rest[hdr+length:]
 	}
+	if 0 < len(tags) && !Tags(out, tags...) {
+		return nil, errors.New("der: unexpected element shape")
+	}
 	return out, nil
 }
 
 // Tags reports whether tlvs has exactly these tags, in this order.
+// Most callers get this check for free from ParseTLVs; Tags itself
+// is for the rest -- a sub-slice of an already-parsed result, as
+// tbsCertificate's six required fields are checked here.
 func Tags(tlvs []TLV, tags ...byte) bool {
 	if len(tlvs) != len(tags) {
 		return false

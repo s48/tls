@@ -69,6 +69,39 @@ func TestParseTLVsTrailingGarbageIsMalformed(t *testing.T) {
 	}
 }
 
+// TestParseTLVsWithExpectedTags confirms the combined form -- tags
+// given directly to ParseTLVs -- accepts a matching shape and
+// refuses a mismatched one, without a separate Tags call.
+func TestParseTLVsWithExpectedTags(t *testing.T) {
+	body := []byte{
+		0x02, 0x01, 0x05, // INTEGER 5
+		0x04, 0x02, 'a', 'b', // OCTET STRING "ab"
+	}
+
+	tlvs, err := ParseTLVs(body, TagInteger, TagOctetString)
+	if err != nil {
+		t.Fatalf("ParseTLVs with matching tags: unexpected error: %v", err)
+	}
+	if !bytes.Equal(tlvs[0].Body, []byte{0x05}) {
+		t.Errorf("tlvs[0].Body = %x, want 05", tlvs[0].Body)
+	}
+
+	if _, err := ParseTLVs(body, TagOctetString, TagInteger); err == nil {
+		t.Error("ParseTLVs accepted out-of-order expected tags")
+	}
+	if _, err := ParseTLVs(body, TagInteger); err == nil {
+		t.Error("ParseTLVs accepted a short expected-tag list")
+	}
+	if _, err := ParseTLVs(body, TagInteger, TagOctetString, TagBoolean); err == nil {
+		t.Error("ParseTLVs accepted a long expected-tag list")
+	}
+
+	// No tags given at all: the old, unchecked form still works.
+	if _, err := ParseTLVs(body); err != nil {
+		t.Errorf("ParseTLVs with no expected tags: unexpected error: %v", err)
+	}
+}
+
 func TestTags(t *testing.T) {
 	tlvs := []TLV{{Tag: TagInteger}, {Tag: TagOID}}
 	if !Tags(tlvs, TagInteger, TagOID) {
