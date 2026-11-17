@@ -5,6 +5,89 @@ import (
 	"testing"
 )
 
+func TestParseTLVs(t *testing.T) {
+	// SEQUENCE's contents: INTEGER 5, OCTET STRING "ab", BOOLEAN TRUE.
+	body := []byte{
+		0x02, 0x01, 0x05,
+		0x04, 0x02, 'a', 'b',
+		0x01, 0x01, 0xFF,
+	}
+	tlvs, err := ParseTLVs(body)
+	if err != nil {
+		t.Fatalf("ParseTLVs: unexpected error: %v", err)
+	}
+	if !Tags(tlvs, TagInteger, TagOctetString, TagBoolean) {
+		t.Fatalf("Tags mismatch: got %v", tagsOf(tlvs))
+	}
+	if !bytes.Equal(tlvs[0].Body, []byte{0x05}) {
+		t.Errorf("tlvs[0].Body = %x, want 05", tlvs[0].Body)
+	}
+	if !bytes.Equal(tlvs[0].Whole, []byte{0x02, 0x01, 0x05}) {
+		t.Errorf("tlvs[0].Whole = %x, want 02 01 05", tlvs[0].Whole)
+	}
+	if !bytes.Equal(tlvs[1].Body, []byte{'a', 'b'}) {
+		t.Errorf("tlvs[1].Body = %x, want 6162", tlvs[1].Body)
+	}
+}
+
+func tagsOf(tlvs []TLV) []byte {
+	out := make([]byte, len(tlvs))
+	for i, t := range tlvs {
+		out[i] = t.Tag
+	}
+	return out
+}
+
+func TestParseTLVsEmpty(t *testing.T) {
+	tlvs, err := ParseTLVs(nil)
+	if err != nil {
+		t.Fatalf("ParseTLVs(nil): unexpected error: %v", err)
+	}
+	if len(tlvs) != 0 {
+		t.Fatalf("ParseTLVs(nil) = %v, want empty", tlvs)
+	}
+}
+
+func TestParseTLVsMalformedElement(t *testing.T) {
+	// A well-formed INTEGER followed by a truncated header (a lone
+	// tag byte with nothing after it).
+	body := []byte{0x02, 0x01, 0x05, 0x04}
+	if _, err := ParseTLVs(body); err == nil {
+		t.Fatal("ParseTLVs accepted a body ending in a truncated element")
+	}
+}
+
+func TestParseTLVsTrailingGarbageIsMalformed(t *testing.T) {
+	// A well-formed INTEGER followed by bytes that don't form a
+	// second whole element (a length claiming more bytes than
+	// remain) -- this is the "trailing data" case that a caller
+	// used to check separately with Done; here it's just another
+	// way for an element to fail to parse.
+	body := []byte{0x02, 0x01, 0x05, 0x04, 0x05, 'a', 'b'}
+	if _, err := ParseTLVs(body); err == nil {
+		t.Fatal("ParseTLVs accepted a body with a malformed trailing element")
+	}
+}
+
+func TestTags(t *testing.T) {
+	tlvs := []TLV{{Tag: TagInteger}, {Tag: TagOID}}
+	if !Tags(tlvs, TagInteger, TagOID) {
+		t.Error("Tags should match an exact, in-order tag list")
+	}
+	if Tags(tlvs, TagOID, TagInteger) {
+		t.Error("Tags matched out-of-order tags")
+	}
+	if Tags(tlvs, TagInteger) {
+		t.Error("Tags matched a short tag list")
+	}
+	if Tags(tlvs, TagInteger, TagOID, TagBoolean) {
+		t.Error("Tags matched a long tag list")
+	}
+	if !Tags(nil) {
+		t.Error("Tags(nil) with no expected tags should match")
+	}
+}
+
 func TestValidTLVs(t *testing.T) {
 	cases := []struct {
 		name string

@@ -98,19 +98,17 @@ func (c *Certificate) MatchesHost(host string) bool {
 		return false
 	}
 
-	san := c.SAN
-	for !Done(san) {
-		var tag byte
-		var entry []byte
-		if !Next(&san, &tag, &entry) {
-			return false
-		}
+	entries, err := ParseTLVs(c.SAN)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
 		// [2] dNSName, primitive. Other GeneralName forms (rfc822,
 		// URI, IP, directoryName) are skipped rather than interpreted.
-		if tag != CtxPrimitive(2) {
+		if entry.Tag != CtxPrimitive(2) {
 			continue
 		}
-		if nameMatches(entry, host) {
+		if nameMatches(entry.Body, host) {
 			return true
 		}
 	}

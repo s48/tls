@@ -10,7 +10,10 @@
 //   - High-tag-number form (tags above 30) is refused; X.509 uses none.
 package x509
 
-import "bytes"
+import (
+	"bytes"
+	"errors"
+)
 
 // Universal tags used by X.509.
 const (
@@ -178,6 +181,58 @@ func Skip(in *[]byte) bool {
 
 // Done is true when nothing is left.
 func Done(v []byte) bool { return len(v) == 0 }
+
+// TLV is one parsed DER element: Whole is the entire element as
+// encoded (tag, length, and contents); Body is the contents alone.
+type TLV struct {
+	Tag   byte
+	Body  []byte
+	Whole []byte
+}
+
+// ParseTLVs parses body -- the contents of a SEQUENCE or SET -- into
+// its sibling elements, one TLV per element, in order. It refuses a
+// malformed element exactly as Next does, and since it stops only
+// once nothing is left, there is no separate "trailing data" check
+// to remember alongside it: anything in body that didn't fit
+// together as whole elements is caught here.
+//
+// Parsing a whole SEQUENCE up front like this, rather than reading
+// one element at a time with Next/Expect as its fields are needed,
+// turns a fixed-shape SEQUENCE's field check into a single Tags call
+// and a direct index, instead of a chain of Expect calls each
+// carrying its own save-and-restore for a field that might be
+// missing.
+func ParseTLVs(body []byte) ([]TLV, error) {
+	var out []TLV
+	rest := body
+	for !Done(rest) {
+		tag, hdr, length, ok := readHeader(rest)
+		if !ok {
+			return nil, errors.New("der: malformed element")
+		}
+		out = append(out, TLV{
+			Tag:   tag,
+			Body:  rest[hdr : hdr+length],
+			Whole: rest[:hdr+length],
+		})
+		rest = rest[hdr+length:]
+	}
+	return out, nil
+}
+
+// Tags reports whether tlvs has exactly these tags, in this order.
+func Tags(tlvs []TLV, tags ...byte) bool {
+	if len(tlvs) != len(tags) {
+		return false
+	}
+	for i, tag := range tags {
+		if tlvs[i].Tag != tag {
+			return false
+		}
+	}
+	return true
+}
 
 // Uint decodes a non-negative INTEGER that fits in 32 bits. It refuses
 // negatives, the non-minimal encodings DER forbids, and anything too large.

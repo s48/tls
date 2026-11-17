@@ -138,158 +138,121 @@ const maxNameLen = 96
 func Parse(data []byte) (*Certificate, error) {
 	c := &Certificate{}
 
-	all := data
-	var certBody []byte
-	if !ExpectRaw(&all, TagSequence, &certBody, &c.Raw) {
+	certTLVs, err := ParseTLVs(data)
+	if err != nil || !Tags(certTLVs, TagSequence) {
 		return nil, errors.New("not a DER certificate")
 	}
-	// Trailing bytes after the certificate are not a certificate with
-	// something appended; they are a message this parser and whatever
-	// produced it disagree about.
-	if !Done(all) {
-		return nil, errors.New("trailing data after the certificate")
+	c.Raw = certTLVs[0].Whole
+
+	// Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm,
+	// signatureValue } -- always exactly these three fields, so one
+	// ParseTLVs + Tags call replaces reading each field in turn and
+	// separately checking for trailing data afterward: anything else
+	// in the SEQUENCE shows up as a wrong-length match right here.
+	certParts, err := ParseTLVs(certTLVs[0].Body)
+	if err != nil || !Tags(certParts, TagSequence, TagSequence, TagBitString) {
+		return nil, errors.New("malformed certificate")
+	}
+	c.TBS = certParts[0].Whole
+
+	tbsFields, err := ParseTLVs(certParts[0].Body)
+	if err != nil {
+		return nil, errors.New("malformed tbsCertificate")
 	}
 
-	cert := certBody
-
-	var tbsBody []byte
-	if !ExpectRaw(&cert, TagSequence, &tbsBody, &c.TBS) {
-		return nil, errors.New("no tbsCertificate")
-	}
-	tbs := tbsBody
-
-	// version [0] EXPLICIT, DEFAULT v1
+	// version [0] EXPLICIT, DEFAULT v1 -- the only optional field at
+	// the front, so it is peeled off by checking the first element's
+	// tag directly, rather than a trial Expect that must be undone if
+	// it doesn't match.
 	c.Version = 1
-	{
-		peek := tbs
-		var ver, iv []byte
-		if Expect(&peek, Ctx(0), &ver) {
-			if Expect(&ver, TagInteger, &iv) {
-				if n, ok := Uint(iv); ok {
-					c.Version = int(n) + 1
-					tbs = peek
-				}
+	if 0 < len(tbsFields) && tbsFields[0].Tag == Ctx(0) {
+		if verTLVs, err := ParseTLVs(tbsFields[0].Body); err == nil && Tags(verTLVs, TagInteger) {
+			if n, ok := Uint(verTLVs[0].Body); ok {
+				c.Version = int(n) + 1
 			}
 		}
+		tbsFields = tbsFields[1:]
 	}
 
-	if !Expect(&tbs, TagInteger, &c.Serial) {
-		return nil, errors.New("no serial number")
+	// serialNumber, signature, issuer, validity, subject,
+	// subjectPublicKeyInfo -- six required fields, always in this
+	// order and always these tags.
+	if len(tbsFields) < 6 ||
+		!Tags(tbsFields[:6], TagInteger, TagSequence, TagSequence, TagSequence, TagSequence, TagSequence) {
+		return nil, errors.New("tbsCertificate is missing a required field")
+	}
+	c.Serial = tbsFields[0].Body
+
+	// The inner signature algorithm. RFC 5280 requires it to equal
+	// the outer one; a mismatch is checked once both are known.
+	sigAlgTLVs, err := ParseTLVs(tbsFields[1].Body)
+	if err != nil || len(sigAlgTLVs) == 0 || sigAlgTLVs[0].Tag != TagOID {
+		return nil, errors.New("no inner signature algorithm")
+	}
+	c.SigAlg = sigAlgFromOID(sigAlgTLVs[0].Body)
+
+	c.Issuer = tbsFields[2].Whole
+
+	validityTLVs, err := ParseTLVs(tbsFields[3].Body)
+	if err != nil || len(validityTLVs) != 2 {
+		return nil, errors.New("no validity period")
+	}
+	var ok1, ok2 bool
+	if c.NotBefore, ok1 = parseTime(validityTLVs[0].Tag, validityTLVs[0].Body); !ok1 {
+		return nil, errors.New("unparseable validity dates")
+	}
+	if c.NotAfter, ok2 = parseTime(validityTLVs[1].Tag, validityTLVs[1].Body); !ok2 {
+		return nil, errors.New("unparseable validity dates")
+	}
+	if c.NotAfter < c.NotBefore {
+		return nil, errors.New("certificate expires before it starts")
 	}
 
-	// The inner signature algorithm. RFC 5280 requires it to equal the
-	// outer one; a mismatch is checked at the end, once both are known.
-	{
-		var inner, ioid []byte
-		if !Expect(&tbs, TagSequence, &inner) ||
-			!Expect(&inner, TagOID, &ioid) {
-			return nil, errors.New("no inner signature algorithm")
-		}
-		c.SigAlg = sigAlgFromOID(ioid)
-	}
+	c.Subject = tbsFields[4].Whole
+	c.DisplayName = extractCN(tbsFields[4].Body)
 
-	{
-		var v []byte
-		if !ExpectRaw(&tbs, TagSequence, &v, &c.Issuer) {
-			return nil, errors.New("no issuer")
-		}
-	}
-
-	{
-		var validity, nb, na []byte
-		var t1, t2 byte
-		if !Expect(&tbs, TagSequence, &validity) ||
-			!Next(&validity, &t1, &nb) ||
-			!Next(&validity, &t2, &na) {
-			return nil, errors.New("no validity period")
-		}
-		var ok1, ok2 bool
-		if c.NotBefore, ok1 = parseTime(t1, nb); !ok1 {
-			return nil, errors.New("unparseable validity dates")
-		}
-		if c.NotAfter, ok2 = parseTime(t2, na); !ok2 {
-			return nil, errors.New("unparseable validity dates")
-		}
-		if c.NotAfter < c.NotBefore {
-			return nil, errors.New("certificate expires before it starts")
-		}
-	}
-
-	{
-		var subj []byte
-		if !ExpectRaw(&tbs, TagSequence, &subj, &c.Subject) {
-			return nil, errors.New("no subject")
-		}
-		c.DisplayName = extractCN(subj)
-	}
-
-	{
-		var spki []byte
-		if !ExpectRaw(&tbs, TagSequence, &spki, &c.SPKI) {
-			return nil, errors.New("no public key")
-		}
-		if err := parseSPKI(c, spki); err != nil {
-			return nil, err
-		}
+	c.SPKI = tbsFields[5].Whole
+	if err := parseSPKI(c, tbsFields[5].Body); err != nil {
+		return nil, err
 	}
 
 	// issuerUniqueID [1], subjectUniqueID [2] -- v2, essentially
-	// extinct, skipped if present.
-	for !Done(tbs) {
-		peek := tbs
-		var tag byte
-		var body []byte
-		if !Next(&peek, &tag, &body) {
-			break
-		}
-
-		if tag == Ctx(3) {
-			tbs = peek
-			var exts []byte
-			if !Expect(&body, TagSequence, &exts) {
+	// extinct -- and extensions [3], all optional and in this order
+	// at the tail. Only extensions is acted on; the unique IDs are
+	// skipped if present.
+	for _, f := range tbsFields[6:] {
+		if f.Tag == Ctx(3) {
+			extTLVs, err := ParseTLVs(f.Body)
+			if err != nil || !Tags(extTLVs, TagSequence) {
 				return nil, errors.New("malformed extensions")
 			}
-			if err := parseExtensions(c, exts); err != nil {
+			if err := parseExtensions(c, extTLVs[0].Body); err != nil {
 				return nil, err
 			}
 			break
 		}
-
-		tbs = peek
 	}
 
 	// The outer AlgorithmIdentifier and the signature itself.
-	{
-		var alg, oid, bits []byte
-		if !Expect(&cert, TagSequence, &alg) ||
-			!Expect(&alg, TagOID, &oid) {
-			return nil, errors.New("no signature algorithm")
-		}
-
-		outer := sigAlgFromOID(oid)
-
-		// RFC 5280 section 4.1.1.2: the two algorithm identifiers must
-		// match. The inner one is covered by the signature, the outer
-		// one is not, so an attacker can rewrite the outer freely.
-		// Believing it over the inner is how a verifier is talked into
-		// using a weaker algorithm than the issuer chose.
-		if outer != c.SigAlg {
-			return nil, errors.New("signature algorithm mismatch between tbs and certificate")
-		}
-
-		if !Expect(&cert, TagBitString, &bits) {
-			return nil, errors.New("malformed signature")
-		}
-		sig, ok := BitString(bits)
-		if !ok {
-			return nil, errors.New("malformed signature")
-		}
-		c.Signature = sig
+	sigParts, err := ParseTLVs(certParts[1].Body)
+	if err != nil || len(sigParts) == 0 || sigParts[0].Tag != TagOID {
+		return nil, errors.New("no signature algorithm")
 	}
 
-	if !Done(cert) {
-		return nil, errors.New("trailing data inside the certificate")
+	// RFC 5280 section 4.1.1.2: the two algorithm identifiers must
+	// match. The inner one is covered by the signature, the outer
+	// one is not, so an attacker can rewrite the outer freely.
+	// Believing it over the inner is how a verifier is talked into
+	// using a weaker algorithm than the issuer chose.
+	if sigAlgFromOID(sigParts[0].Body) != c.SigAlg {
+		return nil, errors.New("signature algorithm mismatch between tbs and certificate")
 	}
+
+	sig, ok := BitString(certParts[2].Body)
+	if !ok {
+		return nil, errors.New("malformed signature")
+	}
+	c.Signature = sig
 
 	return c, nil
 }
@@ -300,28 +263,31 @@ func Parse(data []byte) (*Certificate, error) {
 // CN=Example CA, CN=example.com" the more specific name is the later
 // one. This is cosmetic because nothing decides anything from it.
 func extractCN(name []byte) string {
-	rdns := name
+	rdnSets, err := ParseTLVs(name)
+	if err != nil {
+		return ""
+	}
 	out := make([]byte, 0, maxNameLen)
 
-	for !Done(rdns) {
-		var set []byte
-		if !Expect(&rdns, TagSet, &set) {
+	for _, rdnSet := range rdnSets {
+		if rdnSet.Tag != TagSet {
 			return string(out)
 		}
 
-		for !Done(set) {
-			var atv, oid, val []byte
-			var tag byte
+		atvs, err := ParseTLVs(rdnSet.Body)
+		if err != nil {
+			return string(out)
+		}
 
-			if !Expect(&set, TagSequence, &atv) {
+		for _, atv := range atvs {
+			if atv.Tag != TagSequence {
 				break
 			}
-			if !Expect(&atv, TagOID, &oid) {
+			fields, err := ParseTLVs(atv.Body)
+			if err != nil || len(fields) < 2 || fields[0].Tag != TagOID {
 				break
 			}
-			if !Next(&atv, &tag, &val) {
-				break
-			}
+			oid, val := fields[0].Body, fields[1].Body
 
 			if OIDIs(oid, oidCN) {
 				n := len(val)
@@ -352,62 +318,66 @@ func extractCN(name []byte) string {
 // basicConstraints, keyUsage, subjectAltName. An unrecognised
 // CRITICAL extension causes the certificate to be refused.
 func parseExtensions(c *Certificate, exts []byte) error {
-	for !Done(exts) {
-		var ext, oid, val []byte
-		critical := false
+	extTLVs, err := ParseTLVs(exts)
+	if err != nil {
+		return errors.New("malformed extension")
+	}
 
-		if !Expect(&exts, TagSequence, &ext) {
+	for _, extTLV := range extTLVs {
+		if extTLV.Tag != TagSequence {
 			return errors.New("malformed extension")
 		}
-		if !Expect(&ext, TagOID, &oid) {
+		fields, err := ParseTLVs(extTLV.Body)
+		if err != nil || len(fields) < 2 || fields[0].Tag != TagOID {
 			return errors.New("extension without an OID")
 		}
+		oid := fields[0].Body
 
-		// The critical flag is OPTIONAL and DEFAULT FALSE, so a
-		// non-critical extension simply omits it.
-		if !Done(ext) {
-			peek := ext
-			var b []byte
-			if Expect(&peek, TagBoolean, &b) {
-				critical = len(b) == 1 && b[0] != 0
-				ext = peek
-			}
+		// The critical flag is OPTIONAL and DEFAULT FALSE: if it's
+		// present it's the second field and the value is the third,
+		// otherwise the value is the second -- checked directly on
+		// the pre-parsed fields rather than a trial Expect that must
+		// be undone if there turns out to be no BOOLEAN.
+		critical := false
+		valIdx := 1
+		if fields[1].Tag == TagBoolean {
+			critical = len(fields[1].Body) == 1 && fields[1].Body[0] != 0
+			valIdx = 2
 		}
-
-		if !Expect(&ext, TagOctetString, &val) {
+		if len(fields) <= valIdx || fields[valIdx].Tag != TagOctetString {
 			return errors.New("extension without a value")
 		}
+		val := fields[valIdx].Body
 
 		switch {
 		case OIDIs(oid, oidBasicConstraints):
-			var bc []byte
-			if !Expect(&val, TagSequence, &bc) {
+			bcSeq, err := ParseTLVs(val)
+			if err != nil || !Tags(bcSeq, TagSequence) {
+				return errors.New("malformed basicConstraints")
+			}
+			bc, err := ParseTLVs(bcSeq[0].Body)
+			if err != nil {
 				return errors.New("malformed basicConstraints")
 			}
 			c.HasBasicConstraints = true
-			if !Done(bc) {
-				peek := bc
-				var b []byte
-				if Expect(&peek, TagBoolean, &b) {
-					c.IsCA = len(b) == 1 && b[0] != 0
-					bc = peek
-				}
+			i := 0
+			if i < len(bc) && bc[i].Tag == TagBoolean {
+				c.IsCA = len(bc[i].Body) == 1 && bc[i].Body[0] != 0
+				i++
 			}
-			if !Done(bc) {
-				var pl []byte
-				if Expect(&bc, TagInteger, &pl) {
-					if v, ok := Uint(pl); ok {
-						c.HasPathLen = true
-						c.PathLen = v
-					}
+			if i < len(bc) && bc[i].Tag == TagInteger {
+				if v, ok := Uint(bc[i].Body); ok {
+					c.HasPathLen = true
+					c.PathLen = v
 				}
 			}
 
 		case OIDIs(oid, oidKeyUsage):
-			var ku []byte
-			if !Expect(&val, TagBitString, &ku) {
+			kuSeq, err := ParseTLVs(val)
+			if err != nil || !Tags(kuSeq, TagBitString) {
 				return errors.New("malformed keyUsage")
 			}
+			ku := kuSeq[0].Body
 			// keyUsage is the one BIT STRING here with a non-zero
 			// unused-bit count in practice, so it is unpacked by hand
 			// rather than through BitString.
@@ -435,12 +405,12 @@ func parseExtensions(c *Certificate, exts []byte) error {
 			}
 
 		case OIDIs(oid, oidSubjectAltName):
-			var san []byte
-			if !Expect(&val, TagSequence, &san) {
+			sanSeq, err := ParseTLVs(val)
+			if err != nil || !Tags(sanSeq, TagSequence) {
 				return errors.New("malformed subjectAltName")
 			}
 			c.HasSAN = true
-			c.SAN = san
+			c.SAN = sanSeq[0].Body
 
 		case critical:
 			// An unrecognised CRITICAL extension means the issuer
@@ -460,19 +430,18 @@ func parseExtensions(c *Certificate, exts []byte) error {
 // parseSPKI parses a SubjectPublicKeyInfo for RSA, EC (P-256/P-384),
 // or Ed25519 keys.
 func parseSPKI(c *Certificate, spki []byte) error {
-	var alg, oid, bits, payload []byte
-
-	if !Expect(&spki, TagSequence, &alg) {
-		return errors.New("malformed public key algorithm")
-	}
-	if !Expect(&alg, TagOID, &oid) {
-		return errors.New("public key without an algorithm")
-	}
-
-	if !Expect(&spki, TagBitString, &bits) {
+	spkiFields, err := ParseTLVs(spki)
+	if err != nil || !Tags(spkiFields, TagSequence, TagBitString) {
 		return errors.New("malformed public key")
 	}
-	payload, ok := BitString(bits)
+
+	algFields, err := ParseTLVs(spkiFields[0].Body)
+	if err != nil || len(algFields) == 0 || algFields[0].Tag != TagOID {
+		return errors.New("public key without an algorithm")
+	}
+	oid := algFields[0].Body
+
+	payload, ok := BitString(spkiFields[1].Body)
 	if !ok {
 		return errors.New("public key is not a whole number of bytes")
 	}
@@ -481,15 +450,17 @@ func parseSPKI(c *Certificate, spki []byte) error {
 
 	switch {
 	case OIDIs(oid, oidRSAEncryption):
-		var rsa, n, e []byte
-
 		c.KeyAlg = KeyRSA
 
-		if !Expect(&payload, TagSequence, &rsa) ||
-			!Expect(&rsa, TagInteger, &n) ||
-			!Expect(&rsa, TagInteger, &e) {
+		rsaSeq, err := ParseTLVs(payload)
+		if err != nil || !Tags(rsaSeq, TagSequence) {
 			return errors.New("malformed RSA public key")
 		}
+		rsaFields, err := ParseTLVs(rsaSeq[0].Body)
+		if err != nil || !Tags(rsaFields, TagInteger, TagInteger) {
+			return errors.New("malformed RSA public key")
+		}
+		n, e := rsaFields[0].Body, rsaFields[1].Body
 
 		// DER pads a positive integer whose top bit is set with a
 		// leading zero. Left in, every modulus is one byte longer
@@ -511,10 +482,10 @@ func parseSPKI(c *Certificate, spki []byte) error {
 		c.RSAExponent = e
 
 	case OIDIs(oid, oidECPublicKey):
-		var curve []byte
-		if !Expect(&alg, TagOID, &curve) {
+		if len(algFields) < 2 || algFields[1].Tag != TagOID {
 			return errors.New("EC key without a named curve")
 		}
+		curve := algFields[1].Body
 
 		var want int
 		switch {
