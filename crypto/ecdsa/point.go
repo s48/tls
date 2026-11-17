@@ -120,7 +120,7 @@ func shamir(cv *curveParams, u1 []uint32, g point, u2 []uint32, q point) point {
 	tbl := [4]point{pointZero(cv.nl), g, q, ptAdd(cv, g, q)}
 
 	r := pointZero(cv.nl)
-	for bit := 32*cv.nl - 1; bit >= 0; bit-- {
+	for bit := 32*cv.nl - 1; 0 <= bit; bit-- {
 		idx := ((u1[bit/32] >> (bit % 32)) & 1) | (((u2[bit/32] >> (bit % 32)) & 1) << 1)
 		r = ptDbl(cv, r)
 		if idx != 0 {

@@ -222,7 +222,7 @@ func FuzzNext(f *testing.F) {
 			if !Next(&in, &tag, &body) {
 				break
 			}
-			if len(in) >= before {
+			if before <= len(in) {
 				t.Fatalf("Next did not shrink *in: before=%d after=%d", before, len(in))
 			}
 		}

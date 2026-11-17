@@ -31,11 +31,11 @@ var hrrRandom = [32]byte{
 // worth spending here, and it still has to reach the transcript byte
 // for byte. Ported from tls.c's feed_handshake.
 func (c *Conn) feedHandshake(p []byte) {
-	for len(p) > 0 && c.state != stateError {
+	for 0 < len(p) && c.state != stateError {
 
 		if !c.hsInBody {
 			take := 4 - c.hsHeaderLen
-			if take > len(p) {
+			if len(p) < take {
 				take = len(p)
 			}
 			copy(c.hsHeader[c.hsHeaderLen:], p[:take])
@@ -68,7 +68,7 @@ func (c *Conn) feedHandshake(p []byte) {
 				c.hsDst = c.hsBody
 			}
 			c.hsDst.Reset()
-			c.hsSkipping = c.hsNeed > c.hsDst.Cap()
+			c.hsSkipping = c.hsDst.Cap() < c.hsNeed
 
 			c.nHSMsgs++
 			c.lastHSType = c.hsType
@@ -82,7 +82,7 @@ func (c *Conn) feedHandshake(p []byte) {
 		}
 
 		take := c.hsNeed - c.hsAccum
-		if take > len(p) {
+		if len(p) < take {
 			take = len(p)
 		}
 
@@ -191,7 +191,7 @@ func (c *Conn) processHandshakeMsg(hsType byte, body []byte, complete bool) {
 		c.rxKey, c.rxIV = TrafficKeys(c.serverAPSecret)
 		c.rxSeq = 0
 		// request_update == 1 asks us to rekey our side too.
-		if len(body) >= 1 && body[0] == 1 {
+		if 1 <= len(body) && body[0] == 1 {
 			sendHandshake(c, hsKeyUpdate, []byte{0})
 			UpdateTrafficSecret(&c.clientAPSecret)
 			c.txKey, c.txIV = TrafficKeys(c.clientAPSecret)
@@ -241,7 +241,7 @@ func (c *Conn) handleServerHello(msg []byte) {
 
 	extTotal := int(r.u16())
 	end := r.at + extTotal
-	if end > len(msg) {
+	if len(msg) < end {
 		c.fail("tls13: bad ServerHello extensions")
 		return
 	}
@@ -253,7 +253,7 @@ func (c *Conn) handleServerHello(msg []byte) {
 		extType := r.u16()
 		extLen := int(r.u16())
 		next := r.at + extLen
-		if next > end {
+		if end < next {
 			c.fail("tls13: bad extension length")
 			return
 		}
@@ -339,7 +339,7 @@ func (c *Conn) handleCertificate(body []byte) {
 	}
 
 	at := 1 + int(body[0]) // certificate_request_context
-	if at+3 > len(body) {
+	if len(body) < at+3 {
 		c.fail("tls13: truncated Certificate")
 		return
 	}
@@ -347,7 +347,7 @@ func (c *Conn) handleCertificate(body []byte) {
 	listLen := int(body[at])<<16 | int(body[at+1])<<8 | int(body[at+2])
 	at += 3
 	listEnd := at + listLen
-	if listEnd > len(body) {
+	if len(body) < listEnd {
 		c.fail("tls13: bad certificate list length")
 		return
 	}
@@ -357,7 +357,7 @@ func (c *Conn) handleCertificate(body []byte) {
 	for at+3 <= listEnd {
 		clen := int(body[at])<<16 | int(body[at+1])<<8 | int(body[at+2])
 		at += 3
-		if at+clen > listEnd {
+		if listEnd < at+clen {
 			c.fail("tls13: bad certificate length")
 			return
 		}
@@ -374,13 +374,13 @@ func (c *Conn) handleCertificate(body []byte) {
 
 		at += clen
 
-		if at+2 > listEnd {
+		if listEnd < at+2 {
 			c.fail("tls13: truncated certificate entry")
 			return
 		}
 		extLen := int(body[at])<<8 | int(body[at+1])
 		at += 2 + extLen
-		if at > listEnd {
+		if listEnd < at {
 			c.fail("tls13: bad certificate extensions")
 			return
 		}

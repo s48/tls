@@ -239,7 +239,7 @@ func TestCmp(t *testing.T) {
 	if a.Cmp(b) <= 0 {
 		t.Fatalf("expected 0x0100 > 0x00ff")
 	}
-	if b.Cmp(a) >= 0 {
+	if 0 <= b.Cmp(a) {
 		t.Fatalf("expected 0x00ff < 0x0100")
 	}
 	c, _ := FromBytes([]byte{1, 0})

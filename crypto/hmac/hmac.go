@@ -15,7 +15,7 @@ const blockSize = sha256.BlockSize
 // HmacSha256 computes HMAC-SHA256(key, data).
 func HmacSha256(key, data []byte) [32]byte {
 	k := make([]byte, blockSize)
-	if len(key) > blockSize {
+	if blockSize < len(key) {
 		sum := sha256.Sum256(key)
 		copy(k, sum[:])
 	} else {
@@ -28,7 +28,7 @@ func HmacSha256(key, data []byte) [32]byte {
 	}
 	inner := sha256.New()
 	inner.Write(pad)
-	if len(data) > 0 {
+	if 0 < len(data) {
 		inner.Write(data)
 	}
 	innerSum := inner.Sum(nil)

@@ -101,7 +101,7 @@ func TestCrossCheckStdlib(t *testing.T) {
 		chunk := 1 + r.Intn(97)
 		for off := 0; off < len(data); off += chunk {
 			end := off + chunk
-			if end > len(data) {
+			if len(data) < end {
 				end = len(data)
 			}
 			d.Write(data[off:end])

@@ -40,7 +40,7 @@ type Int struct {
 }
 
 func (a *Int) trim() {
-	for a.n > 0 && a.v[a.n-1] == 0 {
+	for 0 < a.n && a.v[a.n-1] == 0 {
 		a.n--
 	}
 }
@@ -54,11 +54,11 @@ func FromBytes(data []byte) (Int, error) {
 	// Leading zeros carry no value and would otherwise inflate the limb
 	// count -- which matters because DER integers are routinely padded
 	// with one to keep them positive.
-	for len(data) > 0 && data[0] == 0 {
+	for 0 < len(data) && data[0] == 0 {
 		data = data[1:]
 	}
 
-	if len(data) > MaxLimbs*4 {
+	if MaxLimbs*4 < len(data) {
 		return Int{}, errors.New("bignum: value wider than MaxBits")
 	}
 
@@ -78,7 +78,7 @@ func FromBytes(data []byte) (Int, error) {
 // the caller must reject it rather than truncate it.
 func (a Int) Bytes(length int) ([]byte, error) {
 	need := (a.Bits() + 7) / 8
-	if need > length {
+	if length < need {
 		return nil, errors.New("bignum: value does not fit in requested length")
 	}
 
@@ -107,10 +107,10 @@ func (a Int) Bits() int {
 // Cmp returns -1, 0 or 1 as a is less than, equal to, or greater than b.
 func (a Int) Cmp(b Int) int {
 	n := a.n
-	if b.n > n {
+	if n < b.n {
 		n = b.n
 	}
-	for i := n - 1; i >= 0; i-- {
+	for i := n - 1; 0 <= i; i-- {
 		var x, y uint32
 		if i < a.n {
 			x = a.v[i]
@@ -151,7 +151,7 @@ func limbsSub(r, m []uint32, n int) uint32 {
 }
 
 func limbsCmp(a, b []uint32, n int) int {
-	for i := n - 1; i >= 0; i-- {
+	for i := n - 1; 0 <= i; i-- {
 		if a[i] != b[i] {
 			if a[i] < b[i] {
 				return -1
@@ -222,7 +222,7 @@ func montMul(out, a, b, m []uint32, n int, n0inv uint32) {
 	// The result is below 2m, so at most one subtraction is needed. The
 	// overflow limb has to be part of that decision: t can exceed m
 	// while its low n limbs compare as smaller.
-	if t[n] != 0 || limbsCmp(t[:n], m[:n], n) >= 0 {
+	if t[n] != 0 || 0 <= limbsCmp(t[:n], m[:n], n) {
 		limbsSub(t[:n], m[:n], n)
 	}
 
@@ -252,7 +252,7 @@ func ModExp(base, exp, m Int) (Int, error) {
 	if m.v[0]&1 == 0 {
 		return Int{}, errors.New("bignum: modulus must be odd")
 	}
-	if n > MaxLimbs {
+	if MaxLimbs < n {
 		return Int{}, errors.New("bignum: modulus wider than MaxBits")
 	}
 
@@ -309,7 +309,7 @@ func ModExp(base, exp, m Int) (Int, error) {
 				rr[j] = (rr[j] << 1) | carry
 				carry = hi
 			}
-			if carry != 0 || limbsCmp(rr[:n], m.v[:n], n) >= 0 {
+			if carry != 0 || 0 <= limbsCmp(rr[:n], m.v[:n], n) {
 				limbsSub(rr[:n], m.v[:n], n)
 			}
 		}
@@ -324,7 +324,7 @@ func ModExp(base, exp, m Int) (Int, error) {
 	// limb counts) matters here -- comparing limb counts alone would let
 	// through any base occupying the same number of limbs as the
 	// modulus even when numerically larger.
-	if base.Cmp(m) >= 0 {
+	if 0 <= base.Cmp(m) {
 		return Int{}, errors.New("bignum: base >= modulus")
 	}
 	var b [MaxLimbs]uint32
@@ -343,7 +343,7 @@ func ModExp(base, exp, m Int) (Int, error) {
 	}
 
 	// Square-and-multiply, most significant bit first.
-	for bit := exp.Bits() - 1; bit >= 0; bit-- {
+	for bit := exp.Bits() - 1; 0 <= bit; bit-- {
 		montMul(r[:], r[:], r[:], m.v[:], n, n0inv)
 		if (exp.v[bit/32]>>(uint(bit)%32))&1 != 0 {
 			montMul(r[:], r[:], x[:], m.v[:], n, n0inv)

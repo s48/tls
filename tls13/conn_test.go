@@ -108,7 +108,7 @@ func serverEcho(t *testing.T, raw net.Conn, cfg *tls.Config) {
 		t.Logf("server read: %v", err)
 		return
 	}
-	if n > 0 {
+	if 0 < n {
 		sc.Write(append([]byte("echo:"), buf[:n]...))
 	}
 }
@@ -158,7 +158,7 @@ func pumpUntil(c *ourtls.Conn, raw net.Conn, chunkSize int, done func() bool) {
 	for !done() {
 		raw.SetReadDeadline(time.Now().Add(2 * time.Second))
 		n, err := raw.Read(buf)
-		if n > 0 {
+		if 0 < n {
 			c.Feed(buf[:n])
 		}
 		if err != nil {
@@ -212,7 +212,7 @@ func TestHandshakeAndEcho(t *testing.T) {
 		t.Fatalf("Write: %v", err)
 	}
 
-	pumpUntil(c, raw, 0, func() bool { return received.Len() > 0 || c.Failed() })
+	pumpUntil(c, raw, 0, func() bool { return 0 < received.Len() || c.Failed() })
 	if c.Failed() {
 		t.Fatalf("failed waiting for echo: %v", c.Err())
 	}

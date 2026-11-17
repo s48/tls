@@ -325,7 +325,7 @@ func extractCN(name []byte) string {
 
 			if OIDIs(oid, oidCN) {
 				n := len(val)
-				if n > maxNameLen-1 {
+				if maxNameLen-1 < n {
 					n = maxNameLen - 1
 				}
 				out = out[:0]
@@ -335,7 +335,7 @@ func extractCN(name []byte) string {
 					// control character in a name is a display attack
 					// besides.
 					ch := val[i]
-					if ch >= 0x20 && ch < 0x7f {
+					if 0x20 <= ch && ch < 0x7f {
 						out = append(out, ch)
 					} else {
 						out = append(out, '?')
@@ -423,7 +423,7 @@ func parseExtensions(c *Certificate, exts []byte) error {
 			//
 			// Normalised here so that KeyUsage* constants are plain
 			// (1 << n) and nothing above this has to think about it.
-			if len(ku) >= 2 {
+			if 2 <= len(ku) {
 				c.HasKeyUsage = true
 				bits := ku[1:]
 				c.KeyUsage = 0
@@ -494,10 +494,10 @@ func parseSPKI(c *Certificate, spki []byte) error {
 		// DER pads a positive integer whose top bit is set with a
 		// leading zero. Left in, every modulus is one byte longer
 		// than the key size and modular arithmetic on it is wrong.
-		if len(n) > 1 && n[0] == 0 {
+		if 1 < len(n) && n[0] == 0 {
 			n = n[1:]
 		}
-		if len(e) > 1 && e[0] == 0 {
+		if 1 < len(e) && e[0] == 0 {
 			e = e[1:]
 		}
 
@@ -553,28 +553,30 @@ func parseSPKI(c *Certificate, spki []byte) error {
 	return nil
 }
 
+var sigAlgOids = []struct {
+	alg SigAlg
+	oid []byte
+}{
+	{SigRSAPKCS1SHA256, oidRSAPKCS1SHA256},
+	{SigECDSASHA256, oidECDSASHA256},
+	{SigRSAPSSSHA256, oidRSAPSSSHA256},
+	{SigRSAPKCS1SHA384, oidRSAPKCS1SHA384},
+	{SigRSAPKCS1SHA512, oidRSAPKCS1SHA512},
+	{SigECDSASHA384, oidECDSASHA384},
+}
+
 func sigAlgFromOID(oid []byte) SigAlg {
-	switch {
-	case OIDIs(oid, oidRSAPKCS1SHA256):
-		return SigRSAPKCS1SHA256
-	case OIDIs(oid, oidECDSASHA256):
-		return SigECDSASHA256
-	case OIDIs(oid, oidRSAPSS):
-		return SigRSAPSSSHA256
-	case OIDIs(oid, oidRSAPKCS1SHA384):
-		return SigRSAPKCS1SHA384
-	case OIDIs(oid, oidRSAPKCS1SHA512):
-		return SigRSAPKCS1SHA512
-	case OIDIs(oid, oidECDSASHA384):
-		return SigECDSASHA384
-	default:
-		return SigUnknown
+	for _, sigAlgOid := range sigAlgOids {
+		if OIDIs(oid, sigAlgOid.oid) {
+			return sigAlgOid.alg
+		}
 	}
+	return SigUnknown
 }
 
 // ValidAt reports whether NotBefore <= now <= NotAfter.
 func (c *Certificate) ValidAt(now int64) bool {
-	return now >= c.NotBefore && now <= c.NotAfter
+	return c.NotBefore <= now && now <= c.NotAfter
 }
 
 // IssuedBy reports whether parent's Subject equals child's Issuer. A

@@ -45,13 +45,13 @@ var emptyHash = sha256.Sum256(nil)
 // keeps them as explicit checks for parity rather than because a
 // slice-based implementation needs them).
 func ExpandLabel(secret [HashLen]byte, label string, context []byte, length int) ([]byte, error) {
-	if len(label)+6 > 255 {
+	if 255 < len(label)+6 {
 		return nil, errLabelTooLong
 	}
-	if len(context) > 255 {
+	if 255 < len(context) {
 		return nil, errContextTooLong
 	}
-	if length > 0xFFFF {
+	if 0xFFFF < length {
 		return nil, errLengthTooLong
 	}
 

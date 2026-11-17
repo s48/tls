@@ -45,7 +45,7 @@ func (d *Digest) addLength(bits uint64) {
 func (d *Digest) Write(p []byte) (int, error) {
 	total := len(p)
 	d.addLength(uint64(total) * 8)
-	if d.nBuf > 0 {
+	if 0 < d.nBuf {
 		n := copy(d.buf[d.nBuf:], p)
 		d.nBuf += n
 		p = p[n:]
@@ -55,11 +55,11 @@ func (d *Digest) Write(p []byte) (int, error) {
 		d.compress(d.buf[:])
 		d.nBuf = 0
 	}
-	for len(p) >= BlockSize {
+	for BlockSize <= len(p) {
 		d.compress(p[:BlockSize])
 		p = p[BlockSize:]
 	}
-	if len(p) > 0 {
+	if 0 < len(p) {
 		d.nBuf = copy(d.buf[:], p)
 	}
 	return total, nil
@@ -82,7 +82,7 @@ func (d *Digest) Sum(dst []byte) []byte {
 	binary.BigEndian.PutUint64(lenBytes[8:16], work.lenLo)
 	tail = append(tail, lenBytes[:]...)
 
-	for len(tail) > 0 {
+	for 0 < len(tail) {
 		work.compress(tail[:BlockSize])
 		tail = tail[BlockSize:]
 	}

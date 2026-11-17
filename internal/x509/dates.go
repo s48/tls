@@ -1,7 +1,7 @@
 package x509
 
 func digits2(p []byte) (int, bool) {
-	if p[0] < '0' || p[0] > '9' || p[1] < '0' || p[1] > '9' {
+	if p[0] < '0' || '9' < p[0] || p[1] < '0' || '9' < p[1] {
 		return 0, false
 	}
 	return int(p[0]-'0')*10 + int(p[1]-'0'), true
@@ -20,7 +20,7 @@ func daysFromCivil(y, m, d int) int64 {
 		yy--
 	}
 	var era int64
-	if yy >= 0 {
+	if 0 <= yy {
 		era = yy / 400
 	} else {
 		era = (yy - 399) / 400
@@ -29,7 +29,7 @@ func daysFromCivil(y, m, d int) int64 {
 	mm := int64(m)
 	dd := int64(d)
 	var doyMonth int64
-	if mm > 2 {
+	if 2 < mm {
 		doyMonth = mm - 3
 	} else {
 		doyMonth = mm + 9
@@ -97,10 +97,10 @@ func parseTime(tag byte, v []byte) (int64, bool) {
 		return 0, false
 	}
 
-	if mon < 1 || mon > 12 || day < 1 || day > 31 {
+	if mon < 1 || 12 < mon || day < 1 || 31 < day {
 		return 0, false
 	}
-	if hh > 23 || mm > 59 || ss > 60 {
+	if 23 < hh || 59 < mm || 60 < ss {
 		return 0, false
 	}
 

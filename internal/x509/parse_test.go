@@ -30,7 +30,7 @@ func TestPlainLeaf(t *testing.T) {
 	if len(c.RSAModulus) != 256 {
 		t.Errorf("len(RSAModulus) = %d, want 256 (2048-bit, sign padding removed)", len(c.RSAModulus))
 	}
-	if n := len(c.RSAExponent); n < 1 || n > 4 {
+	if n := len(c.RSAExponent); n < 1 || 4 < n {
 		t.Errorf("len(RSAExponent) = %d, want 1..4", n)
 	}
 	if c.SigAlg != SigRSAPKCS1SHA256 {

@@ -97,9 +97,9 @@ func (d *Digest) Write(p []byte) (int, error) {
 	total := len(p)
 	d.count += uint64(len(p))
 
-	if d.bufLen > 0 {
+	if 0 < d.bufLen {
 		n := BlockSize - d.bufLen
-		if n > uint32(len(p)) {
+		if uint32(len(p)) < n {
 			n = uint32(len(p))
 		}
 		copy(d.buf[d.bufLen:], p[:n])
@@ -111,12 +111,12 @@ func (d *Digest) Write(p []byte) (int, error) {
 		}
 	}
 
-	for len(p) >= BlockSize {
+	for BlockSize <= len(p) {
 		compress(&d.state, p[:BlockSize])
 		p = p[BlockSize:]
 	}
 
-	if len(p) > 0 {
+	if 0 < len(p) {
 		copy(d.buf[:], p)
 		d.bufLen = uint32(len(p))
 	}

@@ -88,7 +88,7 @@ func chacha20DJB(dst, src []byte, key [32]byte, nonce [8]byte, ctr uint64) {
 	}
 
 	rem := n - full*64
-	if rem > 0 {
+	if 0 < rem {
 		chachaRounds(&pool, &input)
 		var tmp [64]byte
 		for i := 0; i < 16; i++ {

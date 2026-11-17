@@ -30,7 +30,7 @@ func TestManyVectors(t *testing.T) {
 			}
 		}
 	}
-	if wrong > 0 {
+	if 0 < wrong {
 		t.Fatalf("%d/%d cases wrong", wrong, len(manyVectors))
 	}
 }

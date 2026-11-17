@@ -1,7 +1,7 @@
 package x509
 
 func lc(c byte) byte {
-	if c >= 'A' && c <= 'Z' {
+	if 'A' <= c && c <= 'Z' {
 		return c - 'A' + 'a'
 	}
 	return c

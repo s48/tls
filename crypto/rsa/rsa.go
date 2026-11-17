@@ -70,7 +70,7 @@ func eq(a, b []byte) bool {
 // bignum.ModExp refuses a base wider than the modulus rather than reducing
 // it.
 func rsavp1(n, e, sig []byte) (em []byte, ok bool) {
-	for len(n) > 0 && n[0] == 0 {
+	for 0 < len(n) && n[0] == 0 {
 		n = n[1:]
 	}
 	k := len(n)
@@ -91,7 +91,7 @@ func rsavp1(n, e, sig []byte) (em []byte, ok bool) {
 		return nil, false
 	}
 
-	if S.Cmp(N) >= 0 {
+	if 0 <= S.Cmp(N) {
 		return nil, false
 	}
 
@@ -114,11 +114,11 @@ func rsavp1(n, e, sig []byte) (em []byte, ok bool) {
 // hash length do.
 func pkcs1Verify(n, e, sig, hash, prefix []byte) bool {
 	nn := n
-	for len(nn) > 0 && nn[0] == 0 {
+	for 0 < len(nn) && nn[0] == 0 {
 		nn = nn[1:]
 	}
 	k := len(nn)
-	if k > maxBytes {
+	if maxBytes < k {
 		return false
 	}
 
@@ -192,7 +192,7 @@ func mgf1(seed []byte, maskLen int) []byte {
 		digest := d.Sum(nil)
 
 		need := maskLen - len(mask)
-		if need > len(digest) {
+		if len(digest) < need {
 			need = len(digest)
 		}
 		mask = append(mask, digest[:need]...)
@@ -208,11 +208,11 @@ func mgf1(seed []byte, maskLen int) []byte {
 // considers invalid, so that is not supported.
 func VerifyPSSSHA256(n, e, sig []byte, hash [32]byte) bool {
 	nn := n
-	for len(nn) > 0 && nn[0] == 0 {
+	for 0 < len(nn) && nn[0] == 0 {
 		nn = nn[1:]
 	}
 	k := len(nn)
-	if k > maxBytes {
+	if maxBytes < k {
 		return false
 	}
 
@@ -230,7 +230,7 @@ func VerifyPSSSHA256(n, e, sig []byte, hash [32]byte) bool {
 	}
 	emBits := N.Bits() - 1
 	emLen := (emBits + 7) / 8
-	if emLen > k {
+	if k < emLen {
 		return false
 	}
 
@@ -268,7 +268,7 @@ func VerifyPSSSHA256(n, e, sig []byte, hash [32]byte) bool {
 	// zero in one case and one in the other -- a bug that a single key
 	// size would have hidden completely.
 	clear := 8*emLen - emBits
-	if clear > 0 {
+	if 0 < clear {
 		top := byte(0xFF << uint(8-clear))
 		if em[0]&top != 0 {
 			return false
@@ -281,7 +281,7 @@ func VerifyPSSSHA256(n, e, sig []byte, hash [32]byte) bool {
 		db[i] = em[i] ^ mask[i]
 	}
 
-	if clear > 0 {
+	if 0 < clear {
 		keep := byte(0xFF >> uint(clear))
 		db[0] &= keep
 	}

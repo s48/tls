@@ -37,7 +37,7 @@ func hkdfExtract(salt, ikm []byte) [32]byte {
 // and the output is the first length bytes of T(1) || T(2) || ... .
 // It returns an error if length exceeds the RFC's 255*HashLen bound.
 func hkdfExpand(prk [32]byte, info []byte, length int) ([]byte, error) {
-	if length < 0 || length > maxExpand {
+	if length < 0 || maxExpand < length {
 		return nil, errors.New("hkdf: requested length exceeds 255*HashLen")
 	}
 
@@ -57,7 +57,7 @@ func hkdfExpand(prk [32]byte, info []byte, length int) ([]byte, error) {
 		t = sum[:]
 
 		take := length - done
-		if take > HashLen {
+		if HashLen < take {
 			take = HashLen
 		}
 		copy(out[done:], t[:take])

@@ -73,25 +73,25 @@ func checkEquation(signature, publicKey []byte, h [32]byte) bool {
 	hSlide := slideInit(h[:])
 	sSlide := slideInit(s)
 	i := int(hSlide.nextCheck)
-	if int(sSlide.nextCheck) > i {
+	if i < int(sSlide.nextCheck) {
 		i = int(sSlide.nextCheck)
 	}
 
 	sum := &minusA // reuse, as the C does, for clarity of correspondence
 	geZero(sum)
-	for i >= 0 {
+	for 0 <= i {
 		var tmp ge
 		geDouble(&tmp, sum)
 		*sum = tmp
 
 		hDigit := slideStep(&hSlide, pWindowWidth, i, h[:])
 		sDigit := slideStep(&sSlide, bWindowWidth, i, s)
-		if hDigit > 0 {
+		if 0 < hDigit {
 			geAdd(sum, sum, &lutA[hDigit/2])
 		} else if hDigit < 0 {
 			geSub(sum, sum, &lutA[-hDigit/2])
 		}
-		if sDigit > 0 {
+		if 0 < sDigit {
 			geMadd(sum, sum, &bWindow[sDigit/2])
 		} else if sDigit < 0 {
 			geMsub(sum, sum, &bWindow[-sDigit/2])

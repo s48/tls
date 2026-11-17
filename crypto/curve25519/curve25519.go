@@ -387,7 +387,7 @@ func scalarMult(q, scalar, p []byte, nbBits int) {
 	feOne(&z3)
 
 	var swap int32
-	for pos := nbBits - 1; pos >= 0; pos-- {
+	for pos := nbBits - 1; 0 <= pos; pos-- {
 		b := scalarBit(scalar, pos)
 		swap ^= b
 		feCswap(&x2, &x3, swap)

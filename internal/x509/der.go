@@ -84,7 +84,7 @@ func readHeader(in []byte) (tag byte, hdr int, bodyLen int, ok bool) {
 		// A length needing more than three octets would exceed MaxLen
 		// anyway, and refusing here means the accumulation below cannot
 		// overflow rather than being checked afterwards.
-		if n > 3 {
+		if 3 < n {
 			return 0, 0, 0, false
 		}
 		if len(in) < i+n {
@@ -95,7 +95,7 @@ func readHeader(in []byte) (tag byte, hdr int, bodyLen int, ok bool) {
 			return 0, 0, 0, false
 		}
 
-		for ; n > 0; n-- {
+		for ; 0 < n; n-- {
 			length = (length << 8) | int(in[i])
 			i++
 		}
@@ -107,12 +107,12 @@ func readHeader(in []byte) (tag byte, hdr int, bodyLen int, ok bool) {
 		}
 	}
 
-	if length > MaxLen {
+	if MaxLen < length {
 		return 0, 0, 0, false
 	}
 
 	// Checked against the enclosing view.
-	if length > len(in)-i {
+	if len(in)-i < length {
 		return 0, 0, 0, false
 	}
 
@@ -196,14 +196,14 @@ func Uint(v []byte) (uint32, bool) {
 
 	// A single leading zero is the padding that keeps a large positive
 	// value from looking negative; two is non-minimal.
-	if len(v) > 1 && v[0] == 0 && v[1]&0x80 == 0 {
+	if 1 < len(v) && v[0] == 0 && v[1]&0x80 == 0 {
 		return 0, false
 	}
 	if v[0] == 0 {
 		i = 1
 	}
 
-	if len(v)-i > 4 {
+	if 4 < len(v)-i {
 		return 0, false
 	}
 

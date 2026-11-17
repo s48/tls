@@ -22,11 +22,11 @@ func main() {
 	}
 	host := os.Args[1]
 	port := "443"
-	if len(os.Args) >= 3 {
+	if 3 <= len(os.Args) {
 		port = os.Args[2]
 	}
 	path := "/"
-	if len(os.Args) >= 4 {
+	if 4 <= len(os.Args) {
 		path = os.Args[3]
 	}
 
@@ -64,7 +64,7 @@ func main() {
 	buf := make([]byte, 4096)
 	for !conn.Closed() {
 		n, readErr := raw.Read(buf)
-		if n > 0 {
+		if 0 < n {
 			conn.Feed(buf[:n])
 		}
 		if conn.Failed() {

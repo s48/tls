@@ -248,9 +248,9 @@ func (c *Conn) Write(data []byte) error {
 	if c.state != stateEstablished || !c.chainOk {
 		return errors.New("tls13: connection is not established")
 	}
-	for len(data) > 0 {
+	for 0 < len(data) {
 		n := len(data)
-		if n > 16384 {
+		if 16384 < n {
 			n = 16384
 		}
 		sendRecord(c, recApplicationData, data[:n])

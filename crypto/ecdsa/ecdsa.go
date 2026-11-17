@@ -12,7 +12,7 @@ func bytesToLimbs(in []byte, nl int) []uint32 {
 }
 
 func trimLeadingZeros(b []byte) []byte {
-	for len(b) > 0 && b[0] == 0 {
+	for 0 < len(b) && b[0] == 0 {
 		b = b[1:]
 	}
 	return b
@@ -53,7 +53,7 @@ func Verify(curve Curve, point_, r, s, hash []byte) bool {
 
 	qx := bytesToLimbs(point_[1:1+nb], nl)
 	qy := bytesToLimbs(point_[1+nb:1+2*nb], nl)
-	if cmpN(qx, cv.p) >= 0 || cmpN(qy, cv.p) >= 0 {
+	if 0 <= cmpN(qx, cv.p) || 0 <= cmpN(qy, cv.p) {
 		return false
 	}
 	q := point{x: qx, y: qy, z: cloneLimbs(cv.one)}
@@ -73,7 +73,7 @@ func Verify(curve Curve, point_, r, s, hash []byte) bool {
 	// shorter than the curve size.
 	r = trimLeadingZeros(r)
 	s = trimLeadingZeros(s)
-	if len(r) == 0 || len(r) > nb || len(s) == 0 || len(s) > nb {
+	if len(r) == 0 || nb < len(r) || len(s) == 0 || nb < len(s) {
 		return false
 	}
 	rb := make([]byte, nb)
@@ -85,10 +85,10 @@ func Verify(curve Curve, point_, r, s, hash []byte) bool {
 
 	// 0 < r < n and 0 < s < n. A zero or out-of-range component is the
 	// classic forgery against an implementation that skips this.
-	if isZeroN(rLimbs) || cmpN(rLimbs, cv.n) >= 0 {
+	if isZeroN(rLimbs) || 0 <= cmpN(rLimbs, cv.n) {
 		return false
 	}
-	if isZeroN(sLimbs) || cmpN(sLimbs, cv.n) >= 0 {
+	if isZeroN(sLimbs) || 0 <= cmpN(sLimbs, cv.n) {
 		return false
 	}
 
@@ -96,13 +96,13 @@ func Verify(curve Curve, point_, r, s, hash []byte) bool {
 	// (SEC1 4.1.4). Both orders here are a whole number of bytes, so
 	// this is a byte-aligned truncation needing no bit shifting.
 	eb := make([]byte, nb)
-	if len(hash) >= nb {
+	if nb <= len(hash) {
 		copy(eb, hash[:nb])
 	} else {
 		copy(eb[nb-len(hash):], hash)
 	}
 	e := bytesToLimbs(eb, nl)
-	if cmpN(e, cv.n) >= 0 {
+	if 0 <= cmpN(e, cv.n) {
 		e, _ = subN(e, cv.n)
 	}
 
@@ -132,7 +132,7 @@ func Verify(curve Curve, point_, r, s, hash []byte) bool {
 	// x is a field element and r is a scalar, so the comparison is
 	// modulo n. p and n are close enough on both curves that at most
 	// one subtraction is needed.
-	if cmpN(xAff, cv.n) >= 0 {
+	if 0 <= cmpN(xAff, cv.n) {
 		xAff, _ = subN(xAff, cv.n)
 	}
 

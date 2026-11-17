@@ -39,7 +39,7 @@ func subN(a, b []uint32) ([]uint32, uint32) {
 }
 
 func cmpN(a, b []uint32) int {
-	for i := len(a) - 1; i >= 0; i-- {
+	for i := len(a) - 1; 0 <= i; i-- {
 		if a[i] != b[i] {
 			if a[i] < b[i] {
 				return -1
@@ -86,7 +86,7 @@ func oneLimbs(nl int) []uint32 {
 
 func modAdd(a, b, m []uint32) []uint32 {
 	r, carry := addN(a, b)
-	if carry != 0 || cmpN(r, m) >= 0 {
+	if carry != 0 || 0 <= cmpN(r, m) {
 		r, _ = subN(r, m)
 	}
 	return r
@@ -154,7 +154,7 @@ func montMul(a, b []uint32, mc *montCtx) []uint32 {
 	copy(out, t[:nl])
 	// The overflow limb must take part in the comparison: t can exceed
 	// m while its low limbs alone look smaller.
-	if t[nl] != 0 || cmpN(out, mc.m) >= 0 {
+	if t[nl] != 0 || 0 <= cmpN(out, mc.m) {
 		out, _ = subN(out, mc.m)
 	}
 	return out
@@ -177,7 +177,7 @@ func montSetup(m []uint32) *montCtx {
 			r[j] = (r[j] << 1) | carry
 			carry = hi
 		}
-		if carry != 0 || cmpN(r, m) >= 0 {
+		if carry != 0 || 0 <= cmpN(r, m) {
 			r, _ = subN(r, m)
 		}
 	}
@@ -243,7 +243,7 @@ func invMod(a, m []uint32) []uint32 {
 			shr1N(v, 0)
 			halfMod(x2, m)
 		}
-		if cmpN(u, v) >= 0 {
+		if 0 <= cmpN(u, v) {
 			r, _ := subN(u, v)
 			u = r
 			x1 = modSub(x1, x2, m)

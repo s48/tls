@@ -50,7 +50,7 @@ func VerifyChain(chain [][]byte, host string, now int64, findRoot RootFinder) er
 	if n == 0 {
 		return errors.New("the server sent no certificates")
 	}
-	if n > MaxChain {
+	if MaxChain < n {
 		return errors.New("certificate chain too long")
 	}
 
@@ -96,7 +96,7 @@ func VerifyChain(chain [][]byte, host string, now int64, findRoot RootFinder) er
 	// else the server sent. The trust anchor is the one in the local
 	// store, not whatever the server chose to append after it.
 	for i, c := range parsed {
-		if i > 0 {
+		if 0 < i {
 			// parsed[i] is being used as a CA for parsed[i-1].
 			if err := caUsable(c, i-1); err != nil {
 				return err
@@ -110,7 +110,7 @@ func VerifyChain(chain [][]byte, host string, now int64, findRoot RootFinder) er
 		if !found {
 			// Not anchorable here. Continue only if there is another
 			// certificate that claims to have issued this one.
-			if i+1 >= n {
+			if n <= i+1 {
 				return errors.New("the certificate chain does not lead to a known root")
 			}
 			if !x509.IssuedBy(c, parsed[i+1]) {
@@ -169,7 +169,7 @@ func caUsable(c *x509.Certificate, depthBelow int) error {
 	// pathLenConstraint counts the non-self-issued CAs that may
 	// follow. depthBelow is how many links sit between this CA and
 	// the leaf.
-	if c.HasPathLen && uint32(depthBelow) > c.PathLen+1 {
+	if c.HasPathLen && c.PathLen+1 < uint32(depthBelow) {
 		return errors.New("chain is longer than a CA's pathLenConstraint allows")
 	}
 

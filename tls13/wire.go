@@ -16,7 +16,7 @@ func newWireWriter(backing []byte) *wireWriter {
 }
 
 func (w *wireWriter) u8(v byte) {
-	if w.n+1 > len(w.buf) {
+	if len(w.buf) < w.n+1 {
 		w.over = true
 		return
 	}
@@ -30,7 +30,7 @@ func (w *wireWriter) u16(v uint16) {
 }
 
 func (w *wireWriter) bytes(p []byte) {
-	if w.n+len(p) > len(w.buf) {
+	if len(w.buf) < w.n+len(p) {
 		w.over = true
 		return
 	}
@@ -50,7 +50,7 @@ func (w *wireWriter) len16() int {
 
 func (w *wireWriter) patch16(at int) {
 	body := w.n - at - 2
-	if at+2 > len(w.buf) {
+	if len(w.buf) < at+2 {
 		return
 	}
 	w.buf[at] = byte(body >> 8)
@@ -73,7 +73,7 @@ func newWireReader(b []byte) *wireReader {
 }
 
 func (r *wireReader) u8() byte {
-	if r.at+1 > len(r.buf) {
+	if len(r.buf) < r.at+1 {
 		r.over = true
 		return 0
 	}
@@ -88,7 +88,7 @@ func (r *wireReader) u16() uint16 {
 }
 
 func (r *wireReader) bytes(n int) []byte {
-	if n < 0 || r.at+n > len(r.buf) {
+	if n < 0 || len(r.buf) < r.at+n {
 		r.over = true
 		return nil
 	}

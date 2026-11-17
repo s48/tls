@@ -63,7 +63,7 @@ func Poly1305(key [32]byte, msg []byte) [16]byte {
 
 	var h [5]uint32
 	full := len(msg) / 16
-	if full > 0 {
+	if 0 < full {
 		poly1305Blocks(&h, r, msg[:full*16], 1)
 	}
 	rem := msg[full*16:]

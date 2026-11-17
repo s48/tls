@@ -107,7 +107,7 @@ func TestCrossCheckAgainstStdlib(t *testing.T) {
 			t.Fatalf("iteration %d: Verify rejected a valid stdlib signature", i)
 		}
 		// Wrong message.
-		if len(msg) > 0 {
+		if 0 < len(msg) {
 			badMsg := append([]byte{}, msg...)
 			badMsg[0] ^= 1
 			if Verify(pub, badMsg, sig) {

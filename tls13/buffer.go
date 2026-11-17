@@ -48,7 +48,7 @@ func newFixedBuf(backing []byte) *fixedBuf {
 func (b *fixedBuf) Reset() { b.n = 0 }
 
 func (b *fixedBuf) Write(p []byte) (int, error) {
-	if b.n+len(p) > len(b.data) {
+	if len(b.data) < b.n+len(p) {
 		return 0, errBufferFull
 	}
 	copy(b.data[b.n:], p)

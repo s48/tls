@@ -55,7 +55,7 @@ func feReduceP256(c, p []uint32) []uint32 {
 	g := []uint32{0, 0, 0, 0, 0, 0, 0, 1} // 2^224
 	h := []uint32{0, 0, 0, 0, 0, 0, 1, 0} // 2^192
 	k := []uint32{0, 0, 0, 1, 0, 0, 0, 0} // 2^96
-	for carry > 0 {
+	for 0 < carry {
 		out = modAdd(out, f, p)
 		out = modAdd(out, g, p)
 		out = modSub(out, h, p)
@@ -70,7 +70,7 @@ func feReduceP256(c, p []uint32) []uint32 {
 		carry++
 	}
 
-	for cmpN(out, p) >= 0 {
+	for 0 <= cmpN(out, p) {
 		out, _ = subN(out, p)
 	}
 	return out
@@ -125,7 +125,7 @@ func feReduceP384(c, p []uint32) []uint32 {
 		out[i] = uint32(acc[i])
 	}
 
-	for cmpN(out, p) >= 0 {
+	for 0 <= cmpN(out, p) {
 		out, _ = subN(out, p)
 	}
 	return out

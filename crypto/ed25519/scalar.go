@@ -110,7 +110,7 @@ func slideInit(scalar []byte) slideCtx {
 	// reduced mod L already); L is under 2^253, so bits 253-255 are
 	// always zero. Bit 252 must still be checked (L is close to 2^252).
 	i := 252
-	for i > 0 && scalarBit(scalar, i) == 0 {
+	for 0 < i && scalarBit(scalar, i) == 0 {
 		i--
 	}
 	return slideCtx{nextCheck: uint8(i + 1), nextIndex: -1, nextDigit: -1}

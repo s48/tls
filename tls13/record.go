@@ -36,7 +36,7 @@ func sendRecord(c *Conn, recType byte, body []byte) {
 	}
 
 	if !c.txEncrypted {
-		if len(body) > maxRecord {
+		if maxRecord < len(body) {
 			c.fail("tls13: outgoing record too large")
 			return
 		}
@@ -51,7 +51,7 @@ func sendRecord(c *Conn, recType byte, body []byte) {
 	}
 
 	inner := len(body) + 1 + TagLen
-	if inner > maxRecord {
+	if maxRecord < inner {
 		c.fail("tls13: outgoing record too large")
 		return
 	}
@@ -91,7 +91,7 @@ func sendAlert(c *Conn, level, desc byte) {
 // The transcript covers handshake MESSAGES, not records: headers in,
 // record framing out.
 func sendHandshake(c *Conn, hsType byte, body []byte) {
-	if len(body) > maxHSMsg {
+	if maxHSMsg < len(body) {
 		c.fail("tls13: handshake message too large")
 		return
 	}
@@ -113,11 +113,11 @@ func sendHandshake(c *Conn, hsType byte, body []byte) {
 // machine over 5-byte record headers plus bodies, since records may
 // arrive split across many calls.
 func (c *Conn) Feed(data []byte) {
-	for len(data) > 0 && c.state != stateError && c.state != stateClosed {
+	for 0 < len(data) && c.state != stateError && c.state != stateClosed {
 
 		if c.recWant == 0 {
 			take := 5 - c.recHeaderLen
-			if take > len(data) {
+			if len(data) < take {
 				take = len(data)
 			}
 			copy(c.recHeader[c.recHeaderLen:], data[:take])
@@ -129,7 +129,7 @@ func (c *Conn) Feed(data []byte) {
 			}
 
 			body := int(c.recHeader[3])<<8 | int(c.recHeader[4])
-			if body > maxRecord {
+			if maxRecord < body {
 				c.fail("tls13: oversized record")
 				return
 			}
@@ -148,7 +148,7 @@ func (c *Conn) Feed(data []byte) {
 		}
 
 		take := c.recWant - c.recBody.Len()
-		if take > len(data) {
+		if len(data) < take {
 			take = len(data)
 		}
 		n, err := c.recBody.Write(data[:take])
@@ -208,7 +208,7 @@ func (c *Conn) processRecord(recType byte, body []byte) {
 		// The real content type is the last non-zero byte;
 		// everything after it is padding the server chose to add.
 		n := len(plain)
-		for n > 0 && plain[n-1] == 0 {
+		for 0 < n && plain[n-1] == 0 {
 			n--
 		}
 		if n == 0 {
@@ -238,12 +238,12 @@ func (c *Conn) processRecord(recType byte, body []byte) {
 			c.fail("tls13: early application data")
 			return
 		}
-		if len(body) > 0 && c.data != nil {
+		if 0 < len(body) && c.data != nil {
 			c.data(body)
 		}
 
 	case recAlert:
-		if len(body) >= 2 {
+		if 2 <= len(body) {
 			// close_notify is an orderly shutdown, not a failure --
 			// and it must be ANSWERED with one of our own before
 			// the state changes, or the peer sits waiting for it
