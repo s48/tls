@@ -13,6 +13,7 @@ package x509
 import (
 	"bytes"
 	"errors"
+	"fmt"
 )
 
 // Universal tags used by X.509.
@@ -31,6 +32,8 @@ const (
 	TagIA5String   = 0x16
 	TagUTCTime     = 0x17
 	TagGenTime     = 0x18
+	TagStop        = 0xFE // When matching, stop and allow any remaining TLVs.
+	TagRepeat      = 0xFF // When matching, repeat the previous tag.
 )
 
 // Ctx returns the tag for context-specific, constructed [n], as X.509 uses
@@ -236,11 +239,38 @@ func ParseTLVs(body []byte, tags ...byte) ([]TLV, error) {
 // is for the rest -- a sub-slice of an already-parsed result, as
 // tbsCertificate's six required fields are checked here.
 func Tags(tlvs []TLV, tags ...byte) bool {
-	if len(tlvs) != len(tags) {
-		return false
+	tagsLen := len(tags)
+	if tagsLen == 0 {
+		return len(tlvs) == 0
 	}
-	for i, tag := range tags {
-		if tlvs[i].Tag != tag {
+	limit := tagsLen
+	switch tags[tagsLen-1] {
+	case TagRepeat:
+		if tagsLen < 2 {
+			return false // invalid tags
+		}
+		limit = tagsLen - 2
+		if len(tlvs) < limit {
+			fmt.Printf("have %d tlvs, want %d+\n", len(tlvs), limit)
+			return false
+		}
+	case TagStop:
+		if len(tlvs) < tagsLen-1 { // stop doesn't need to match
+			return false
+		}
+	default:
+		if len(tlvs) != tagsLen {
+			fmt.Printf("have %d tlvs, want %d\n", len(tlvs), tagsLen)
+			return false
+		}
+	}
+	for i, tlv := range tlvs {
+		tag := tags[min(i, limit)]
+		if tag == TagStop {
+			break
+		}
+		if tlv.Tag != tag {
+			fmt.Printf("lost at tag %d: have %d want %d\n", i, tlvs[i].Tag, tag)
 			return false
 		}
 	}

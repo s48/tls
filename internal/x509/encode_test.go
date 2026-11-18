@@ -59,9 +59,6 @@ func TestBuildSelfSignedEd25519RoundTrip(t *testing.T) {
 			if c.MatchesHost("some-other-host") {
 				t.Errorf("MatchesHost(%q) = true, want false", "some-other-host")
 			}
-			if c.DisplayName != host {
-				t.Errorf("DisplayName = %q, want %q", c.DisplayName, host)
-			}
 
 			inside := c.NotBefore + (c.NotAfter-c.NotBefore)/2
 			if !c.ValidAt(inside) {

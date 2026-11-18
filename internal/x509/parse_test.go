@@ -157,9 +157,6 @@ func TestCNOnly(t *testing.T) {
 	if c.MatchesHost("cn.example.com") {
 		t.Error("a CN-only certificate should match nothing")
 	}
-	if c.DisplayName != "cn.example.com" {
-		t.Errorf("DisplayName = %q, want %q (still extracted for display)", c.DisplayName, "cn.example.com")
-	}
 }
 
 func TestChainLinkage(t *testing.T) {

@@ -14,9 +14,7 @@
 //
 // Every []byte field below is a slice into the caller's certificate
 // buffer. Nothing is copied and nothing is owned, so a *Certificate is
-// only valid for as long as the bytes it was parsed from. The one
-// exception is DisplayName, which is a copied string because it is
-// shown to a person after the buffer may be gone.
+// only valid for as long as the bytes it was parsed from.
 //
 // -- what is deliberately not supported --
 //
@@ -127,13 +125,7 @@ type Certificate struct {
 	KeyUsage            uint16 // bit 5 = KeyUsageKeyCertSign
 	HasSAN              bool
 	SAN                 []byte // the GeneralNames SEQUENCE contents
-
-	// Subject CN, for display only. NEVER used for hostname matching.
-	DisplayName string
 }
-
-// maxNameLen bounds DisplayName, matching zeitlos's X509_NAME_MAX.
-const maxNameLen = 96
 
 // Parse parses one DER certificate. A certificate that parses is not
 // a certificate that is trusted, or current, or for the right host —
@@ -159,45 +151,39 @@ func Parse(data []byte) (*Certificate, error) {
 	}
 	c.TBS = certParts[0].Whole
 
-	tbsFields, err := ParseTLVs(certParts[0].Body)
+	// Body has an optional version at the front which defaults to v1,
+	// which hasn't been used in a long time.  So we don't bother to
+	// parse v1 certificates.
+	// version serialNumber signature issuer validity subject subjectPublicKeyInfo
+	tbsFields, err := ParseTLVs(certParts[0].Body, Ctx(0), TagInteger, TagSequence, TagSequence, TagSequence, TagSequence, TagSequence, Ctx(3), TagRepeat)
 	if err != nil {
 		return nil, errors.New("malformed tbsCertificate")
 	}
 
-	// version [0] EXPLICIT, DEFAULT v1 -- the only optional field at
-	// the front, so it is peeled off by checking the first element's
-	// tag directly, rather than a trial Expect that must be undone if
-	// it doesn't match.
-	c.Version = 1
-	if 0 < len(tbsFields) && tbsFields[0].Tag == Ctx(0) {
-		if verTLVs, err := ParseTLVs(tbsFields[0].Body, TagInteger); err == nil {
-			if n, ok := Uint(verTLVs[0].Body); ok {
-				c.Version = int(n) + 1
-			}
+	c.Version = 0
+	verTLVs, err := ParseTLVs(tbsFields[0].Body, TagInteger)
+	if err == nil {
+		n, ok := Uint(verTLVs[0].Body)
+		if ok {
+			c.Version = int(n) + 1
 		}
-		tbsFields = tbsFields[1:]
 	}
-
-	// serialNumber, signature, issuer, validity, subject,
-	// subjectPublicKeyInfo -- six required fields, always in this
-	// order and always these tags.
-	if len(tbsFields) < 6 ||
-		!Tags(tbsFields[:6], TagInteger, TagSequence, TagSequence, TagSequence, TagSequence, TagSequence) {
-		return nil, errors.New("tbsCertificate is missing a required field")
+	if c.Version == 0 {
+		return nil, errors.New("malformed certificate version")
 	}
-	c.Serial = tbsFields[0].Body
+	c.Serial = tbsFields[1].Body
 
 	// The inner signature algorithm. RFC 5280 requires it to equal
 	// the outer one; a mismatch is checked once both are known.
-	sigAlgTLVs, err := ParseTLVs(tbsFields[1].Body)
-	if err != nil || len(sigAlgTLVs) == 0 || sigAlgTLVs[0].Tag != TagOID {
+	sigAlgTLVs, err := ParseTLVs(tbsFields[2].Body, TagOID, TagStop)
+	if err != nil {
 		return nil, errors.New("no inner signature algorithm")
 	}
 	c.SigAlg = sigAlgFromOID(sigAlgTLVs[0].Body)
 
-	c.Issuer = tbsFields[2].Whole
+	c.Issuer = tbsFields[3].Whole
 
-	validityTLVs, err := ParseTLVs(tbsFields[3].Body)
+	validityTLVs, err := ParseTLVs(tbsFields[4].Body)
 	if err != nil || len(validityTLVs) != 2 {
 		return nil, errors.New("no validity period")
 	}
@@ -212,34 +198,28 @@ func Parse(data []byte) (*Certificate, error) {
 		return nil, errors.New("certificate expires before it starts")
 	}
 
-	c.Subject = tbsFields[4].Whole
-	c.DisplayName = extractCN(tbsFields[4].Body)
+	c.Subject = tbsFields[5].Whole
 
-	c.SPKI = tbsFields[5].Whole
-	if err := parseSPKI(c, tbsFields[5].Body); err != nil {
+	c.SPKI = tbsFields[6].Whole
+	if err := parseSPKI(c, tbsFields[6].Body); err != nil {
 		return nil, err
 	}
 
-	// issuerUniqueID [1], subjectUniqueID [2] -- v2, essentially
-	// extinct -- and extensions [3], all optional and in this order
-	// at the tail. Only extensions is acted on; the unique IDs are
-	// skipped if present.
-	for _, f := range tbsFields[6:] {
-		if f.Tag == Ctx(3) {
-			extTLVs, err := ParseTLVs(f.Body, TagSequence)
-			if err != nil {
-				return nil, errors.New("malformed extensions")
-			}
-			if err := parseExtensions(c, extTLVs[0].Body); err != nil {
-				return nil, err
-			}
-			break
+	// We only parse v3, so what is left is just extensions.
+	for _, f := range tbsFields[7:] {
+		extTLVs, err := ParseTLVs(f.Body, TagSequence)
+		if err != nil {
+			return nil, errors.New("malformed extensions")
 		}
+		if err := parseExtensions(c, extTLVs[0].Body); err != nil {
+			return nil, err
+		}
+		break
 	}
 
 	// The outer AlgorithmIdentifier and the signature itself.
-	sigParts, err := ParseTLVs(certParts[1].Body)
-	if err != nil || len(sigParts) == 0 || sigParts[0].Tag != TagOID {
+	sigParts, err := ParseTLVs(certParts[1].Body, TagOID, TagStop)
+	if err != nil {
 		return nil, errors.New("no signature algorithm")
 	}
 
@@ -261,78 +241,18 @@ func Parse(data []byte) (*Certificate, error) {
 	return c, nil
 }
 
-// extractCN pulls the last CN out of a Name, for display only.
-//
-// The LAST rather than the first: in a DN like "C=US, O=Example,
-// CN=Example CA, CN=example.com" the more specific name is the later
-// one. This is cosmetic because nothing decides anything from it.
-func extractCN(name []byte) string {
-	rdnSets, err := ParseTLVs(name)
-	if err != nil {
-		return ""
-	}
-	out := make([]byte, 0, maxNameLen)
-
-	for _, rdnSet := range rdnSets {
-		if rdnSet.Tag != TagSet {
-			return string(out)
-		}
-
-		atvs, err := ParseTLVs(rdnSet.Body)
-		if err != nil {
-			return string(out)
-		}
-
-		for _, atv := range atvs {
-			if atv.Tag != TagSequence {
-				break
-			}
-			fields, err := ParseTLVs(atv.Body)
-			if err != nil || len(fields) < 2 || fields[0].Tag != TagOID {
-				break
-			}
-			oid, val := fields[0].Body, fields[1].Body
-
-			if OIDIs(oid, oidCN) {
-				n := len(val)
-				if maxNameLen-1 < n {
-					n = maxNameLen - 1
-				}
-				out = out[:0]
-				for i := 0; i < n; i++ {
-					// Everything here is eventually drawn with a font
-					// that has no glyphs outside 0x20..0x7e, and a
-					// control character in a name is a display attack
-					// besides.
-					ch := val[i]
-					if 0x20 <= ch && ch < 0x7f {
-						out = append(out, ch)
-					} else {
-						out = append(out, '?')
-					}
-				}
-			}
-		}
-	}
-
-	return string(out)
-}
-
 // parseExtensions parses the v3 extensions that are acted on:
 // basicConstraints, keyUsage, subjectAltName. An unrecognised
 // CRITICAL extension causes the certificate to be refused.
 func parseExtensions(c *Certificate, exts []byte) error {
-	extTLVs, err := ParseTLVs(exts)
+	extTLVs, err := ParseTLVs(exts, TagSequence, TagRepeat)
 	if err != nil {
 		return errors.New("malformed extension")
 	}
 
 	for _, extTLV := range extTLVs {
-		if extTLV.Tag != TagSequence {
-			return errors.New("malformed extension")
-		}
-		fields, err := ParseTLVs(extTLV.Body)
-		if err != nil || len(fields) < 2 || fields[0].Tag != TagOID {
+		fields, err := ParseTLVs(extTLV.Body, TagOID, TagStop)
+		if err != nil {
 			return errors.New("extension without an OID")
 		}
 		oid := fields[0].Body

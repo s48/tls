@@ -119,6 +119,38 @@ func TestTags(t *testing.T) {
 	if !Tags(nil) {
 		t.Error("Tags(nil) with no expected tags should match")
 	}
+
+	// Testing repetitions.
+	tlvs = []TLV{{Tag: TagInteger}}
+	if !Tags(tlvs, TagInteger, TagOID, TagRepeat) {
+		t.Error("Tags should match no repetitions")
+	}
+	tlvs = []TLV{{Tag: TagInteger}, {Tag: TagOID}}
+	if !Tags(tlvs, TagInteger, TagOID, TagRepeat) {
+		t.Error("Tags should match one repetition")
+	}
+	tlvs = []TLV{{Tag: TagInteger}, {Tag: TagOID}, {Tag: TagOID}}
+	if !Tags(tlvs, TagInteger, TagOID, TagRepeat) {
+		t.Error("Tags should match two repetitions")
+	}
+	tlvs = []TLV{{Tag: TagInteger}, {Tag: TagOID}, {Tag: TagInteger}}
+	if Tags(tlvs, TagInteger, TagOID, TagRepeat) {
+		t.Error("Tags should no match mixed repetitions")
+	}
+
+	// Testing stop.
+	tlvs = []TLV{{Tag: TagInteger}}
+	if !Tags(tlvs, TagInteger, TagStop) {
+		t.Error("Tags should match no extras")
+	}
+	tlvs = []TLV{{Tag: TagInteger}, {Tag: TagOID}}
+	if !Tags(tlvs, TagInteger, TagStop) {
+		t.Error("Tags should match one extra")
+	}
+	tlvs = []TLV{{Tag: TagInteger}}
+	if Tags(tlvs, TagInteger, TagOID, TagStop) {
+		t.Error("Tags should not match short TLVs")
+	}
 }
 
 func TestValidTLVs(t *testing.T) {
