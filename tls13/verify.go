@@ -22,6 +22,7 @@ import (
 	"errors"
 
 	"tls13/crypto/ecdsa"
+	"tls13/crypto/ed25519"
 	"tls13/crypto/rsa"
 	"tls13/crypto/sha256"
 	"tls13/crypto/sha384"
@@ -46,21 +47,9 @@ type RootFinder func(issuerDN []byte) (*x509.Certificate, bool)
 // It returns nil only if the chain is valid for host at now and
 // terminates at a certificate findRoot recognizes.
 func VerifyChain(chain [][]byte, host string, now int64, findRoot RootFinder) error {
-	n := len(chain)
-	if n == 0 {
-		return errors.New("the server sent no certificates")
-	}
-	if MaxChain < n {
-		return errors.New("certificate chain too long")
-	}
-
-	parsed := make([]*x509.Certificate, n)
-	for i, der := range chain {
-		c, err := x509.Parse(der)
-		if err != nil {
-			return err
-		}
-		parsed[i] = c
+	parsed, err := parseChain(chain)
+	if err != nil {
+		return err
 	}
 
 	// The leaf must be for the host we asked for. Checked FIRST,
@@ -72,6 +61,47 @@ func VerifyChain(chain [][]byte, host string, now int64, findRoot RootFinder) er
 		return errors.New("the certificate is not valid for this host")
 	}
 
+	return verifyChainTrust(parsed, now, findRoot)
+}
+
+// VerifyClientChain is VerifyChain without the hostname check, for a
+// server authenticating a client certificate during mTLS -- a client
+// identity has no hostname to match against.
+func VerifyClientChain(chain [][]byte, now int64, findRoot RootFinder) error {
+	parsed, err := parseChain(chain)
+	if err != nil {
+		return err
+	}
+	return verifyChainTrust(parsed, now, findRoot)
+}
+
+// parseChain bounds-checks and parses chain (leaf-first raw DER
+// certificates), shared by VerifyChain and VerifyClientChain.
+func parseChain(chain [][]byte) ([]*x509.Certificate, error) {
+	n := len(chain)
+	if n == 0 {
+		return nil, errors.New("the server sent no certificates")
+	}
+	if MaxChain < n {
+		return nil, errors.New("certificate chain too long")
+	}
+
+	parsed := make([]*x509.Certificate, n)
+	for i, der := range chain {
+		c, err := x509.Parse(der)
+		if err != nil {
+			return nil, err
+		}
+		parsed[i] = c
+	}
+	return parsed, nil
+}
+
+// verifyChainTrust checks dates and walks the signature chain to a
+// trust anchor findRoot recognizes. Shared by VerifyChain and
+// VerifyClientChain, which differ only in whether a hostname is
+// checked first.
+func verifyChainTrust(parsed []*x509.Certificate, now int64, findRoot RootFinder) error {
 	// now == 0 means the caller has no trustworthy clock. That is
 	// NOT a reason to skip the check: an expired certificate is the
 	// normal state of a certificate whose key has since been
@@ -110,7 +140,7 @@ func VerifyChain(chain [][]byte, host string, now int64, findRoot RootFinder) er
 		if !found {
 			// Not anchorable here. Continue only if there is another
 			// certificate that claims to have issued this one.
-			if n <= i+1 {
+			if len(parsed) <= i+1 {
 				return errors.New("the certificate chain does not lead to a known root")
 			}
 			if !x509.IssuedBy(c, parsed[i+1]) {
@@ -184,6 +214,8 @@ func signatureOK(child, parent *x509.Certificate) error {
 	case x509.SigRSAPKCS1SHA384, x509.SigECDSASHA384:
 		h := sha384.Sum384(child.TBS)
 		hash = h[:]
+	case x509.SigEd25519:
+		// Signs TBS directly, not a digest of it (RFC 8032).
 	default:
 		h := sha256.Sum256(child.TBS)
 		hash = h[:]
@@ -235,6 +267,15 @@ func signatureOK(child, parent *x509.Certificate) error {
 			return errors.New("certificate signed with RSA but issuer key is not RSA")
 		}
 		if !rsa.VerifyPKCS1SHA384(parent.RSAModulus, parent.RSAExponent, child.Signature, [48]byte(hash)) {
+			return errors.New("a signature in the chain is invalid")
+		}
+		return nil
+
+	case x509.SigEd25519:
+		if parent.KeyAlg != x509.KeyEd25519 || len(parent.ECPoint) != 32 {
+			return errors.New("certificate signed with Ed25519 but issuer key is not Ed25519")
+		}
+		if len(child.Signature) != 64 || !ed25519.Verify(parent.ECPoint, child.TBS, child.Signature) {
 			return errors.New("a signature in the chain is invalid")
 		}
 		return nil

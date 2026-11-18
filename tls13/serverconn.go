@@ -5,19 +5,28 @@
 // everything this shares with ClientConn (the record layer, handshake
 // reassembly, Write/Close/Progress).
 //
-// -- no client certificates yet --
+// -- client certificates (mTLS), optional --
 //
-// ServerConn never sends CertificateRequest, so it never expects a
-// client Certificate/CertificateVerify. connCore's peerAuthOk exists
-// anyway, checked as a separate condition from Established() -- see
-// connCore's Write -- so that adding real client-certificate support
-// later only has to change what makes it true, not add a new guard
-// at every call site that reads it.
+// ServerConn only sends CertificateRequest, and only expects a client
+// Certificate/CertificateVerify in reply, when SetClientVerify or
+// SetClientPin has been called; see those two and handleClientHello.
+// Calling neither is the default and is fully backward compatible: no
+// CertificateRequest, no client cert, connCore's peerAuthOk set true
+// the moment the client's Finished verifies, exactly as before this
+// existed.
 package tls13
 
 import (
 	"tls13/crypto/sha256"
+	"tls13/internal/x509"
 )
+
+// ClientPinFunc authenticates a client certificate by TOFU pinning
+// instead of a CA chain, mirroring PinFunc's role on the other side.
+// Called once per handshake, after the client's CertificateVerify has
+// already proved it holds the leaf's private key, with the SHA-256 of
+// the leaf's SubjectPublicKeyInfo.
+type ClientPinFunc func(spkiSHA256 [32]byte) (ok bool, reason string)
 
 type serverState uint8
 
@@ -46,6 +55,26 @@ type ServerConn struct {
 	// -- key exchange: the server's own ephemeral X25519 keypair,
 	// generated fresh per connection in handleClientHello. --
 	priv, pub [32]byte
+
+	// -- mTLS (client certificate) configuration, both optional; see
+	// SetClientVerify/SetClientPin. wantClientCert is decided once,
+	// in handleClientHello, from whichever of these is set. --
+	clientVerifyNow   int64
+	clientFindRoot    RootFinder
+	clientFindRootSet bool
+	clientPinFunc     ClientPinFunc
+	wantClientCert    bool
+
+	// -- the client's certificate chain, once requested -- mirrors
+	// ClientConn's own chain/leaf/thCerts fields exactly. --
+	certBodyArr        [maxCert]byte
+	certBody           buffer
+	clientChain        [][]byte // views into certBodyArr
+	clientLeaf         *x509.Certificate
+	haveClientLeaf     bool
+	clientCertVerified bool // CertificateVerify's signature checked out
+	thClientCerts      [32]byte
+	haveThClientCerts  bool
 }
 
 // NewServer creates a server connection presenting certDER (leaf
@@ -69,8 +98,29 @@ func NewServer(certDER [][]byte, seed [32]byte, send SendFunc, data DataFunc) *S
 	s.data = data
 	s.recBody = newFixedBuf(s.recBodyArr[:])
 	s.hsBody = newFixedBuf(s.hsBodyArr[:])
+	s.certBody = newFixedBuf(s.certBodyArr[:])
 	s.transcript = *sha256.New()
 	return s
+}
+
+// SetClientVerify configures CA-chain verification of the client's
+// certificate (mTLS): once called, ServerConn sends a
+// CertificateRequest and requires the client to present a certificate
+// that verifies. now is Unix seconds; see VerifyClientChain. At most
+// one of SetClientVerify and SetClientPin may be called; calling
+// neither (the default) requests no client certificate at all.
+func (s *ServerConn) SetClientVerify(now int64, findRoot RootFinder) {
+	s.clientVerifyNow = now
+	s.clientFindRoot = findRoot
+	s.clientFindRootSet = findRoot != nil
+}
+
+// SetClientPin configures TOFU-pin authentication of the client's
+// certificate (mTLS) instead of a CA chain. At most one of
+// SetClientVerify and SetClientPin may be called; calling neither
+// (the default) requests no client certificate at all.
+func (s *ServerConn) SetClientPin(pin ClientPinFunc) {
+	s.clientPinFunc = pin
 }
 
 // Feed delivers ciphertext (or plaintext, before encryption starts)
@@ -103,10 +153,14 @@ func (s *ServerConn) markClosed() {
 	s.connCore.markClosed()
 }
 
-// hsBufferFor always answers hsBody: unlike ClientConn, this side
-// never receives a certificate chain (no CertificateRequest is ever
-// sent), so the one buffer is enough for everything it does expect
-// (ClientHello, Finished, KeyUpdate).
+// hsBufferFor routes a Certificate message into its own larger
+// buffer -- mirrors ClientConn.hsBufferFor exactly, for the same
+// reason: a certificate chain routinely exceeds the size worth
+// giving every other message, and this side now receives one too
+// whenever mTLS is configured.
 func (s *ServerConn) hsBufferFor(hsType byte) buffer {
+	if hsType == hsCertificate {
+		return s.certBody
+	}
 	return s.hsBody
 }

@@ -117,6 +117,14 @@ type ClientConn struct {
 	// what the CertificateVerify signature covers.
 	thCerts     [32]byte
 	haveThCerts bool
+
+	// -- our own identity, for mTLS -- see SetClientCert. Optional:
+	// if the server never sends a CertificateRequest this is never
+	// used, and if one arrives without this configured, ClientConn
+	// answers with an empty Certificate, as it always has.
+	clientCertDER  [][]byte
+	clientCertSeed [32]byte
+	hasClientCert  bool
 }
 
 // New creates a connection for host (used for SNI, and compared
@@ -149,6 +157,16 @@ func (c *ClientConn) SetVerify(now int64, findRoot RootFinder) {
 // Start.
 func (c *ClientConn) SetPin(pin PinFunc) {
 	c.pinFunc = pin
+}
+
+// SetClientCert configures the certificate ClientConn presents if the
+// server sends a CertificateRequest (mTLS) -- certDER leaf-first,
+// seed its Ed25519 private key. Optional, and unrelated to
+// SetVerify/SetPin, which authenticate the SERVER, not us.
+func (c *ClientConn) SetClientCert(certDER [][]byte, seed [32]byte) {
+	c.clientCertDER = certDER
+	c.clientCertSeed = seed
+	c.hasClientCert = true
 }
 
 // Start builds and sends the ClientHello. It refuses (returning an

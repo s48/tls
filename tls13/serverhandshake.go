@@ -10,6 +10,8 @@ import (
 
 	"tls13/crypto/curve25519"
 	"tls13/crypto/ed25519"
+	"tls13/crypto/sha256"
+	"tls13/internal/x509"
 )
 
 // processHandshakeMsg dispatches one fully reassembled handshake
@@ -40,12 +42,32 @@ func (s *ServerConn) processHandshakeMsg(hsType byte, body []byte, complete bool
 		}
 		s.handleClientFinished(body)
 
-	case hsCertificate, hsCertificateVerify:
-		// mTLS seam: no CertificateRequest is ever sent, so a
-		// well-behaved client never sends either of these. Reject
-		// rather than silently accept an unauthenticated identity
-		// claim from a confused or malicious peer.
-		s.fail("tls13: unexpected client certificate message")
+	case hsCertificate:
+		if s.state != serverStateWaitFinished || !s.wantClientCert {
+			// No CertificateRequest was ever sent (mTLS not
+			// configured), so a well-behaved client never sends
+			// this. Reject rather than silently accept an
+			// unauthenticated identity claim from a confused or
+			// malicious peer.
+			s.fail("tls13: unexpected client certificate message")
+			return
+		}
+		if !complete {
+			s.fail("tls13: client certificate chain too large")
+			return
+		}
+		s.handleClientCertificate(body)
+
+	case hsCertificateVerify:
+		if s.state != serverStateWaitFinished || !s.wantClientCert {
+			s.fail("tls13: unexpected client certificate message")
+			return
+		}
+		if !complete {
+			s.fail("tls13: client CertificateVerify too large")
+			return
+		}
+		s.handleClientCertificateVerify(body)
 
 	case hsKeyUpdate:
 		// Handled rather than ignored, for the same reason the client
@@ -263,9 +285,33 @@ func (s *ServerConn) handleClientHello(body []byte) {
 		return
 	}
 
-	// mTLS seam: a future CertificateRequest would be sent here,
-	// between EncryptedExtensions and Certificate (RFC 8446's
-	// message order) -- nothing below depends on this not existing.
+	// -- mTLS: ask for a client certificate, if configured to
+	// authenticate one. At most one of SetClientVerify/SetClientPin
+	// may be set; calling both is the one invalid configuration, and
+	// there is no Start() to reject it eagerly the way the client's
+	// own "exactly one of SetVerify/SetPin" check does, so it's
+	// caught here instead, where sending CertificateRequest is
+	// decided. --
+	hasClientVerify := s.clientFindRootSet
+	hasClientPin := s.clientPinFunc != nil
+	switch {
+	case hasClientVerify && hasClientPin:
+		s.fail("tls13: exactly one of SetClientVerify or SetClientPin may be configured")
+		return
+	case hasClientVerify || hasClientPin:
+		s.wantClientCert = true
+		var crBodyArr [maxHSMsg]byte
+		w3 := newWireWriter(crBodyArr[:])
+		buildCertificateRequestMsg(w3)
+		if w3.over {
+			s.fail("tls13: CertificateRequest did not fit")
+			return
+		}
+		s.sendHandshake(hsCertificateRequest, w3.bytesWritten())
+		if s.Failed() {
+			return
+		}
+	}
 
 	// -- Certificate: one leaf, zero-length request context --
 	certMsg, err := buildCertificateMsg(s.certDER)
@@ -286,7 +332,7 @@ func (s *ServerConn) handleClientHello(body []byte) {
 
 	// -- CertificateVerify: sign the same preamble the client already
 	// verifies, with the one key type this server supports --
-	preamble := certificateVerifyPreamble(thCerts)
+	preamble := certificateVerifyPreamble(thCerts, certVerifyContextServer)
 	sig := ed25519.Sign(s.seed, preamble)
 	s.sendHandshake(hsCertificateVerify, buildCertificateVerifyMsg(sig))
 	if s.Failed() {
@@ -346,13 +392,137 @@ func (s *ServerConn) handleClientFinished(msg []byte) {
 	s.rxKey, s.rxIV = TrafficKeys(s.clientAPSecret)
 	s.rxSeq = 0
 
-	// mTLS seam: there is no client certificate to check yet, so a
-	// verified Finished is currently the whole of client
-	// authentication.
-	s.peerAuthOk = true
+	if !s.wantClientCert {
+		// No client certificate was ever requested -- a verified
+		// Finished is the whole of client authentication.
+		s.peerAuthOk = true
+	} else {
+		// A client certificate was required: an empty Certificate
+		// (the compliant way to decline) and a Certificate with no
+		// matching CertificateVerify both land here the same way --
+		// one check for both.
+		if !s.haveClientLeaf || !s.clientCertVerified {
+			s.fail("tls13: client did not present a certificate")
+			return
+		}
+		if s.clientPinFunc != nil {
+			fp := sha256.Sum256(s.clientLeaf.SPKI)
+			ok, reason := s.clientPinFunc(fp)
+			if !ok {
+				if reason == "" {
+					reason = "tls13: client certificate does not match its pin"
+				}
+				s.fail(reason)
+				return
+			}
+		} else if err := VerifyClientChain(s.clientChain, s.clientVerifyNow, s.clientFindRoot); err != nil {
+			s.fail(err.Error())
+			return
+		}
+		s.peerAuthOk = true
+	}
 
 	s.state = serverStateEstablished
 	s.markEstablished()
+}
+
+// handleClientCertificate parses the client's Certificate message
+// (RFC 8446 section 4.4.2), mirroring ClientConn.handleCertificate
+// with one difference: an EMPTY chain is not a parse failure here --
+// RFC 8446 lets a client decline a CertificateRequest by sending one.
+// Whether that's acceptable is handleClientFinished's call, which
+// enforces this server's "a client certificate is required" policy.
+func (s *ServerConn) handleClientCertificate(body []byte) {
+	if len(body) < 1 {
+		s.fail("tls13: truncated Certificate")
+		return
+	}
+
+	at := 1 + int(body[0]) // certificate_request_context
+	if len(body) < at+3 {
+		s.fail("tls13: truncated Certificate")
+		return
+	}
+
+	listLen := int(body[at])<<16 | int(body[at+1])<<8 | int(body[at+2])
+	at += 3
+	listEnd := at + listLen
+	if len(body) < listEnd {
+		s.fail("tls13: bad certificate list length")
+		return
+	}
+
+	s.clientChain = nil
+
+	for at+3 <= listEnd {
+		clen := int(body[at])<<16 | int(body[at+1])<<8 | int(body[at+2])
+		at += 3
+		if listEnd < at+clen {
+			s.fail("tls13: bad certificate length")
+			return
+		}
+
+		if len(s.clientChain) < MaxChain {
+			s.clientChain = append(s.clientChain, body[at:at+clen])
+		} else {
+			// More certificates than a real chain ever has.
+			s.fail("tls13: client certificate chain too long")
+			return
+		}
+
+		at += clen
+
+		if listEnd < at+2 {
+			s.fail("tls13: truncated certificate entry")
+			return
+		}
+		extLen := int(body[at])<<8 | int(body[at+1])
+		at += 2 + extLen
+		if listEnd < at {
+			s.fail("tls13: bad certificate extensions")
+			return
+		}
+	}
+
+	if len(s.clientChain) == 0 {
+		// A compliant decline (see this function's header comment) --
+		// not a parse error. s.haveClientLeaf stays false.
+		return
+	}
+
+	// The leaf is parsed here because CertificateVerify -- the very
+	// next message -- needs its public key.
+	leaf, err := x509.Parse(s.clientChain[0])
+	if err != nil {
+		s.fail("tls13: unparseable client certificate: " + err.Error())
+		return
+	}
+	s.clientLeaf = leaf
+	s.haveClientLeaf = true
+
+	// The transcript through Certificate is what CertificateVerify
+	// signs. Snapshot it now: by the time that message has been
+	// reassembled it is itself in the running hash.
+	snapshot := s.transcript
+	copy(s.thClientCerts[:], snapshot.Sum(nil))
+	s.haveThClientCerts = true
+}
+
+// handleClientCertificateVerify is the proof that the client holds
+// the certificate's private key (RFC 8446 section 4.4.3), mirroring
+// ClientConn.handleCertificateVerify with the client's context
+// string.
+func (s *ServerConn) handleClientCertificateVerify(body []byte) {
+	if !s.haveClientLeaf || !s.haveThClientCerts {
+		s.fail("tls13: CertificateVerify before Certificate")
+		return
+	}
+	preamble := certificateVerifyPreamble(s.thClientCerts, certVerifyContextClient)
+	if err := verifyCertificateVerify(s.clientLeaf, preamble, body); err != nil {
+		s.fail("tls13: " + err.Error())
+		return
+	}
+	s.clientCertVerified = true
 }
 
 // buildServerHello writes the ServerHello body. Mirrors
@@ -409,6 +579,26 @@ func buildEncryptedExtensions(w *wireWriter, alpnHTTP11 bool) {
 		w.patch16(at)
 	}
 
+	w.patch16(extAt)
+}
+
+// buildCertificateRequestMsg writes a CertificateRequest body (RFC
+// 8446 section 4.3.2): empty certificate_request_context, one
+// signature_algorithms extension (mandatory) naming the one algorithm
+// this project can ever sign with -- ed25519 (0x0807). The client
+// doesn't need to parse this to know what to offer (it only ever has
+// an Ed25519 identity to offer anyway), so nothing on that side
+// parses it either.
+func buildCertificateRequestMsg(w *wireWriter) {
+	w.u8(0) // certificate_request_context length 0
+
+	extAt := w.len16()
+	w.u16(extSignatureAlgorithms)
+	at := w.len16()
+	listAt := w.len16()
+	w.u16(0x0807) // ed25519
+	w.patch16(listAt)
+	w.patch16(at)
 	w.patch16(extAt)
 }
 

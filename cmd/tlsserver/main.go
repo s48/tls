@@ -6,6 +6,8 @@
 package main
 
 import (
+	"encoding/hex"
+	"flag"
 	"fmt"
 	"net"
 	"os"
@@ -17,14 +19,35 @@ import (
 	"tls13/tls13"
 )
 
+// clientPin enables mTLS: if set, the server sends a
+// CertificateRequest and requires the client's certificate to match
+// this fingerprint, via SetClientPin -- the server-side mirror of
+// cmd/tlsclient's own -pin.
+var clientPin = flag.String("client-pin", "", "require this client SPKI SHA-256 fingerprint (hex); enables mTLS")
+
 func main() {
+	flag.Parse()
+	args := flag.Args()
+
+	var wantClientFP [32]byte
+	requireClientCert := false
+	if *clientPin != "" {
+		want, err := hex.DecodeString(*clientPin)
+		if err != nil || len(want) != 32 {
+			fmt.Fprintf(os.Stderr, "-client-pin: want a 32-byte hex SHA-256 fingerprint\n")
+			os.Exit(1)
+		}
+		copy(wantClientFP[:], want)
+		requireClientCert = true
+	}
+
 	port := "8443"
-	if 2 <= len(os.Args) {
-		port = os.Args[1]
+	if 1 <= len(args) {
+		port = args[0]
 	}
 	host := "localhost"
-	if 3 <= len(os.Args) {
-		host = os.Args[2]
+	if 2 <= len(args) {
+		host = args[1]
 	}
 
 	identity, err := selfsigned.Generate(host, time.Now().Unix())
@@ -48,6 +71,9 @@ func main() {
 
 	fmt.Printf("listening on %s for %s\n", ln.Addr(), host)
 	fmt.Printf("SPKI SHA-256 (for pin-mode clients): %x\n", fingerprint)
+	if requireClientCert {
+		fmt.Printf("requiring client certificate pinned to: %x\n", wantClientFP)
+	}
 
 	for {
 		raw, err := ln.Accept()
@@ -55,11 +81,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "accept: %v\n", err)
 			os.Exit(1)
 		}
-		go serve(raw, identity)
+		go serve(raw, identity, requireClientCert, wantClientFP)
 	}
 }
 
-func serve(raw net.Conn, identity *selfsigned.Identity) {
+func serve(raw net.Conn, identity *selfsigned.Identity, requireClientCert bool, wantClientFP [32]byte) {
 	defer raw.Close()
 
 	var sendErr error
@@ -90,6 +116,14 @@ func serve(raw net.Conn, identity *selfsigned.Identity) {
 	}
 
 	conn = tls13.NewServer([][]byte{identity.CertDER}, identity.Seed, send, data)
+	if requireClientCert {
+		conn.SetClientPin(func(spki [32]byte) (bool, string) {
+			if spki == wantClientFP {
+				return true, ""
+			}
+			return false, "client SPKI fingerprint does not match -client-pin"
+		})
+	}
 
 	buf := make([]byte, 4096)
 	for !conn.Closed() {

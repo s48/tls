@@ -13,7 +13,10 @@ import (
 	"os"
 	"time"
 
+	"tls13/crypto/sha256"
 	"tls13/internal/rootstore"
+	"tls13/internal/selfsigned"
+	"tls13/internal/x509"
 	"tls13/tls13"
 )
 
@@ -23,11 +26,17 @@ import (
 // startup for exactly this).
 var pin = flag.String("pin", "", "expected SPKI SHA-256 fingerprint (hex); use SetPin instead of SetVerify")
 
+// clientcert presents a fresh self-signed Ed25519 client identity if
+// the server sends a CertificateRequest (mTLS) -- the client-side
+// mirror of cmd/tlsserver's own -client-pin, which is what a human
+// would point at the fingerprint this prints.
+var clientcert = flag.Bool("clientcert", false, "present a fresh self-signed client certificate if asked (mTLS)")
+
 func main() {
 	flag.Parse()
 	args := flag.Args()
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: %s [-pin <hex>] <host> [port] [path]\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "usage: %s [-pin <hex>] [-clientcert] <host> [port] [path]\n", os.Args[0])
 		os.Exit(1)
 	}
 	host := args[0]
@@ -75,6 +84,21 @@ func main() {
 		})
 	} else {
 		conn.SetVerify(time.Now().Unix(), rootstore.Default().Find)
+	}
+
+	if *clientcert {
+		identity, err := selfsigned.Generate("tlsclient", time.Now().Unix())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "generate client identity: %v\n", err)
+			os.Exit(1)
+		}
+		leaf, err := x509.Parse(identity.CertDER)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "parse generated client certificate: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "client SPKI SHA-256 (for -client-pin): %x\n", sha256.Sum256(leaf.SPKI))
+		conn.SetClientCert([][]byte{identity.CertDER}, identity.Seed)
 	}
 
 	if err := conn.Start(); err != nil {

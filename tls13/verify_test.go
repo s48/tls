@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"tls13/internal/selfsigned"
 	"tls13/internal/x509"
 )
 
@@ -232,6 +234,60 @@ func TestAnchorsEarlyWithoutSkippingAChecks(t *testing.T) {
 // synthetic signatures below.
 func derTLV(tag byte, body []byte) []byte {
 	return append([]byte{tag, byte(len(body))}, body...)
+}
+
+// TestSelfSignedEd25519ChainVerifies checks the gap signatureOK had
+// until mTLS needed it closed: an Ed25519-signed certificate (the
+// only kind this project's own identities ever are) previously hit
+// "unknown signature algorithm" here.
+func TestSelfSignedEd25519ChainVerifies(t *testing.T) {
+	id, err := selfsigned.Generate("ed25519.example.test", time.Now().Unix())
+	if err != nil {
+		t.Fatalf("selfsigned.Generate: %v", err)
+	}
+	now := pickNow(t, id.CertDER)
+	roots := rootStore(id.CertDER)
+
+	if err := VerifyChain([][]byte{id.CertDER}, "ed25519.example.test", now, roots); err != nil {
+		t.Errorf("self-signed Ed25519 chain should verify: %v", err)
+	}
+}
+
+// TestVerifyClientChainIgnoresHostname confirms VerifyClientChain
+// does not check a hostname at all -- unlike VerifyChain, which
+// rejects the exact same chain/roots/now for a host the certificate's
+// SAN doesn't cover. A client certificate authenticates an identity,
+// not a hostname.
+func TestVerifyClientChainIgnoresHostname(t *testing.T) {
+	id, err := selfsigned.Generate("ed25519.example.test", time.Now().Unix())
+	if err != nil {
+		t.Fatalf("selfsigned.Generate: %v", err)
+	}
+	now := pickNow(t, id.CertDER)
+	roots := rootStore(id.CertDER)
+
+	if err := VerifyClientChain([][]byte{id.CertDER}, now, roots); err != nil {
+		t.Errorf("self-signed Ed25519 client chain should verify: %v", err)
+	}
+
+	if err := VerifyChain([][]byte{id.CertDER}, "some-other-host.test", now, roots); err == nil {
+		t.Error("VerifyChain should reject a hostname the certificate doesn't cover")
+	}
+}
+
+// TestVerifyClientChainRejectsUnknownRoot confirms VerifyClientChain
+// still does real trust-chain verification -- dropping the hostname
+// check isn't dropping the rest of it too.
+func TestVerifyClientChainRejectsUnknownRoot(t *testing.T) {
+	id, err := selfsigned.Generate("ed25519.example.test", time.Now().Unix())
+	if err != nil {
+		t.Fatalf("selfsigned.Generate: %v", err)
+	}
+	now := pickNow(t, id.CertDER)
+
+	if err := VerifyClientChain([][]byte{id.CertDER}, now, noRoots); err == nil {
+		t.Error("VerifyClientChain accepted a chain with no known root")
+	}
 }
 
 func TestEcdsaSplitAcceptsWellFormed(t *testing.T) {

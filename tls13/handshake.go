@@ -2,6 +2,7 @@ package tls13
 
 import (
 	"bytes"
+	"errors"
 
 	"tls13/crypto/curve25519"
 	"tls13/crypto/ecdsa"
@@ -330,117 +331,124 @@ func (c *ClientConn) handleCertificate(body []byte) {
 	// check finishes).
 }
 
+// The two context strings a CertificateVerify's preamble can use (RFC
+// 8446 section 4.4.3) -- one for the server's signature, one for a
+// client's, over mTLS. Nothing else ever needs these literals.
+const (
+	certVerifyContextServer = "TLS 1.3, server CertificateVerify"
+	certVerifyContextClient = "TLS 1.3, client CertificateVerify"
+)
+
 // certificateVerifyPreamble builds the fixed byte sequence that a
 // CertificateVerify's signature covers (RFC 8446 section 4.4.3): 64
-// spaces, then a context string, then the transcript hash through
-// Certificate. The 64 spaces and the context string exist to make
-// this signature useless in any other protocol.
+// spaces, then context, then the transcript hash through Certificate.
+// The 64 spaces and the context string exist to make this signature
+// useless in any other protocol.
 //
-// This is currently only ever the SERVER's CertificateVerify -- the
-// client verifies it here, and the server's own signing code (added
-// for the TLS 1.3 server) builds the identical preamble before
-// signing, which is why this lives in one place rather than two. A
-// future client CertificateVerify (mTLS) would need its own variant
-// with a different context string, not a call to this one.
-func certificateVerifyPreamble(transcriptHash [HashLen]byte) []byte {
-	preamble := make([]byte, 0, 64+33+1+HashLen)
+// Shared by the client (verifying the server's, and -- over mTLS --
+// signing its own) and the server (signing its own, and -- over mTLS
+// -- verifying the client's), which is why this lives in one place
+// rather than four.
+func certificateVerifyPreamble(transcriptHash [HashLen]byte, context string) []byte {
+	preamble := make([]byte, 0, 64+len(context)+1+HashLen)
 	for i := 0; i < 64; i++ {
 		preamble = append(preamble, 0x20)
 	}
-	preamble = append(preamble, "TLS 1.3, server CertificateVerify"...)
+	preamble = append(preamble, context...)
 	preamble = append(preamble, 0x00)
 	preamble = append(preamble, transcriptHash[:]...)
 	return preamble
 }
 
-// handleCertificateVerify is the proof that the peer holds the leaf's
-// private key (RFC 8446 section 4.4.3). Without this the chain means
-// nothing: a chain is public, so anyone can replay one. Ported from
-// handle_certificate_verify.
-func (c *ClientConn) handleCertificateVerify(body []byte) {
-	if !c.haveLeaf || !c.haveThCerts {
-		c.fail("tls13: CertificateVerify before Certificate")
-		return
-	}
+// verifyCertificateVerify checks a CertificateVerify message body
+// against leaf's public key and preamble (RFC 8446 section 4.4.3).
+// Shared between a client checking the server's CertificateVerify and
+// a server checking a client's (mTLS) -- the algorithm switch and
+// per-algorithm verification are identical either way.
+func verifyCertificateVerify(leaf *x509.Certificate, preamble []byte, body []byte) error {
 	if len(body) < 4 {
-		c.fail("tls13: truncated CertificateVerify")
-		return
+		return errors.New("truncated CertificateVerify")
 	}
 
 	alg := uint16(body[0])<<8 | uint16(body[1])
 	siglen := int(uint16(body[2])<<8 | uint16(body[3]))
 	if 4+siglen != len(body) {
-		c.fail("tls13: bad CertificateVerify length")
-		return
+		return errors.New("bad CertificateVerify length")
 	}
 	sig := body[4 : 4+siglen]
 
-	signedContent := certificateVerifyPreamble(c.thCerts)
-	hash := sha256.Sum256(signedContent)
+	hash := sha256.Sum256(preamble)
 
 	switch alg {
 
 	case 0x0804: // rsa_pss_rsae_sha256
-		if c.leaf.KeyAlg != x509.KeyRSA {
-			c.fail("tls13: signature algorithm does not match the key")
-			return
+		if leaf.KeyAlg != x509.KeyRSA {
+			return errors.New("signature algorithm does not match the key")
 		}
-		if !rsa.VerifyPSSSHA256(c.leaf.RSAModulus, c.leaf.RSAExponent, sig, hash) {
-			c.fail("tls13: the server did not prove it holds its own key")
-			return
+		if !rsa.VerifyPSSSHA256(leaf.RSAModulus, leaf.RSAExponent, sig, hash) {
+			return errors.New("the peer did not prove it holds its own key")
 		}
 
 	case 0x0403: // ecdsa_secp256r1_sha256
-		if c.leaf.KeyAlg != x509.KeyECP256 || len(c.leaf.ECPoint) != 65 {
-			c.fail("tls13: signature algorithm does not match the key")
-			return
+		if leaf.KeyAlg != x509.KeyECP256 || len(leaf.ECPoint) != 65 {
+			return errors.New("signature algorithm does not match the key")
 		}
 		r, s, err := ecdsaSplit(sig)
 		if err != nil {
-			c.fail("tls13: malformed ECDSA CertificateVerify: " + err.Error())
-			return
+			return errors.New("malformed ECDSA CertificateVerify: " + err.Error())
 		}
-		if !ecdsa.Verify(ecdsa.P256, c.leaf.ECPoint, r, s, hash[:]) {
-			c.fail("tls13: the server did not prove it holds its own key")
-			return
+		if !ecdsa.Verify(ecdsa.P256, leaf.ECPoint, r, s, hash[:]) {
+			return errors.New("the peer did not prove it holds its own key")
 		}
 
-	// P-384 and Ed25519 keys. Offered so that a server whose key is
+	// P-384 and Ed25519 keys. Offered so that a peer whose key is
 	// one of these can sign at all; without them the handshake ends
 	// in an alert before anything was verified.
 	case 0x0503: // ecdsa_secp384r1_sha384
-		if c.leaf.KeyAlg != x509.KeyECP384 || len(c.leaf.ECPoint) != 97 {
-			c.fail("tls13: signature algorithm does not match the key")
-			return
+		if leaf.KeyAlg != x509.KeyECP384 || len(leaf.ECPoint) != 97 {
+			return errors.New("signature algorithm does not match the key")
 		}
 		r, s, err := ecdsaSplit(sig)
 		if err != nil {
-			c.fail("tls13: malformed ECDSA CertificateVerify: " + err.Error())
-			return
+			return errors.New("malformed ECDSA CertificateVerify: " + err.Error())
 		}
-		h384 := sha384.Sum384(signedContent)
-		if !ecdsa.Verify(ecdsa.P384, c.leaf.ECPoint, r, s, h384[:]) {
-			c.fail("tls13: the server did not prove it holds its own key")
-			return
+		h384 := sha384.Sum384(preamble)
+		if !ecdsa.Verify(ecdsa.P384, leaf.ECPoint, r, s, h384[:]) {
+			return errors.New("the peer did not prove it holds its own key")
 		}
 
 	case 0x0807: // ed25519
 		// Signs the content itself, not a hash of it (RFC 8446
 		// section 4.4.3, RFC 8032).
-		if c.leaf.KeyAlg != x509.KeyEd25519 || len(c.leaf.ECPoint) != 32 {
-			c.fail("tls13: signature algorithm does not match the key")
-			return
+		if leaf.KeyAlg != x509.KeyEd25519 || len(leaf.ECPoint) != 32 {
+			return errors.New("signature algorithm does not match the key")
 		}
-		if siglen != 64 || !ed25519.Verify(c.leaf.ECPoint, signedContent, sig) {
-			c.fail("tls13: the server did not prove it holds its own key")
-			return
+		if siglen != 64 || !ed25519.Verify(leaf.ECPoint, preamble, sig) {
+			return errors.New("the peer did not prove it holds its own key")
 		}
 
 	// PKCS#1 v1.5 is NOT accepted here, even though certificates use
 	// it constantly. TLS 1.3 forbids it for handshake signatures
 	// (RFC 8446 section 4.4.3).
 	default:
-		c.fail("tls13: unsupported CertificateVerify algorithm")
+		return errors.New("unsupported CertificateVerify algorithm")
+	}
+
+	return nil
+}
+
+// handleCertificateVerify is the proof that the server holds the
+// leaf's private key (RFC 8446 section 4.4.3). Without this the chain
+// means nothing: a chain is public, so anyone can replay one. Ported
+// from handle_certificate_verify.
+func (c *ClientConn) handleCertificateVerify(body []byte) {
+	if !c.haveLeaf || !c.haveThCerts {
+		c.fail("tls13: CertificateVerify before Certificate")
+		return
+	}
+	preamble := certificateVerifyPreamble(c.thCerts, certVerifyContextServer)
+	if err := verifyCertificateVerify(c.leaf, preamble, body); err != nil {
+		c.fail("tls13: " + err.Error())
 	}
 }
 
@@ -503,19 +511,48 @@ func (c *ClientConn) handleServerFinished(msg []byte) {
 	c.txSeq = 0
 	c.txEncrypted = true
 
-	// A requested client Certificate comes first, empty, and is part
-	// of what our Finished covers -- but not of the application
-	// secrets above, which RFC 8446 section 7.1 takes from the
-	// transcript through the SERVER's Finished.
+	// A requested client Certificate (plus, if we have an identity
+	// configured, a CertificateVerify proving we hold its key) comes
+	// first and is part of what our Finished covers -- but not of
+	// the application secrets above, which RFC 8446 section 7.1
+	// takes from the transcript through the SERVER's Finished.
 	var thFin [32]byte
-	if c.certRequested {
+	switch {
+
+	case c.certRequested && c.hasClientCert:
+		certMsg, err := buildCertificateMsg(c.clientCertDER)
+		if err != nil {
+			c.fail("tls13: " + err.Error())
+			return
+		}
+		c.sendHandshake(hsCertificate, certMsg)
+		if c.Failed() {
+			return
+		}
+
+		snapshotCerts := c.transcript
+		var thClientCerts [32]byte
+		copy(thClientCerts[:], snapshotCerts.Sum(nil))
+
+		preamble := certificateVerifyPreamble(thClientCerts, certVerifyContextClient)
+		sig := ed25519.Sign(c.clientCertSeed, preamble)
+		c.sendHandshake(hsCertificateVerify, buildCertificateVerifyMsg(sig))
+		if c.Failed() {
+			return
+		}
+
+		snapshot3 := c.transcript
+		copy(thFin[:], snapshot3.Sum(nil))
+
+	case c.certRequested:
 		c.sendHandshake(hsCertificate, []byte{0, 0, 0, 0}) // ctx len 0, list len 0
 		if c.Failed() {
 			return
 		}
 		snapshot3 := c.transcript
 		copy(thFin[:], snapshot3.Sum(nil))
-	} else {
+
+	default:
 		thFin = thAfter
 	}
 
