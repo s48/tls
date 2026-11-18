@@ -15,9 +15,9 @@ import (
 )
 
 // processHandshakeMsg dispatches one fully reassembled handshake
-// message. Mirrors ClientConn.processHandshakeMsg, but for the much
+// message. Mirrors ClientConnT.processHandshakeMsg, but for the much
 // smaller set of message types a server ever receives.
-func (s *ServerConn) processHandshakeMsg(hsType byte, body []byte, complete bool) {
+func (s *ServerConnT) processHandshakeMsg(hsType byte, body []byte, complete bool) {
 	switch hsType {
 
 	case hsClientHello:
@@ -100,7 +100,7 @@ func (s *ServerConn) processHandshakeMsg(hsType byte, body []byte, complete bool
 // ServerHello, EncryptedExtensions, Certificate, CertificateVerify,
 // and the server's own Finished. See the plan's section 2 for why
 // each key-switch happens exactly where it does.
-func (s *ServerConn) handleClientHello(body []byte) {
+func (s *ServerConnT) handleClientHello(body []byte) {
 	r := newWireReader(body)
 	r.u16()     // legacy_version, ignored
 	r.bytes(32) // client random; already in the transcript via feedHandshake
@@ -207,7 +207,8 @@ func (s *ServerConn) handleClientHello(body []byte) {
 	}
 
 	// -- ephemeral keypair, shared secret, handshake secret --
-	if _, err := rand.Read(s.priv[:]); err != nil {
+	_, err := rand.Read(s.priv[:])
+	if err != nil {
 		s.fail("tls13: " + err.Error())
 		return
 	}
@@ -236,7 +237,8 @@ func (s *ServerConn) handleClientHello(body []byte) {
 
 	// -- send ServerHello, still plaintext --
 	var serverRandom [32]byte
-	if _, err := rand.Read(serverRandom[:]); err != nil {
+	_, err = rand.Read(serverRandom[:])
+	if err != nil {
 		s.fail("tls13: " + err.Error())
 		return
 	}
@@ -369,8 +371,8 @@ func (s *ServerConn) handleClientHello(body []byte) {
 // handleClientFinished is the proof that the client holds the
 // handshake secret it was given -- the only authentication a server
 // with no client-certificate support has. Mirrors the verification
-// half of ClientConn.handleServerFinished, sides swapped.
-func (s *ServerConn) handleClientFinished(msg []byte) {
+// half of ClientConnT.handleServerFinished, sides swapped.
+func (s *ServerConnT) handleClientFinished(msg []byte) {
 	if len(msg) != HashLen {
 		s.fail("tls13: bad Finished length")
 		return
@@ -415,9 +417,12 @@ func (s *ServerConn) handleClientFinished(msg []byte) {
 				s.fail(reason)
 				return
 			}
-		} else if err := VerifyClientChain(s.clientChain, s.clientVerifyNow, s.clientFindRoot); err != nil {
-			s.fail(err.Error())
-			return
+		} else {
+			err := VerifyClientChain(s.clientChain, s.clientVerifyNow, s.clientFindRoot)
+			if err != nil {
+				s.fail(err.Error())
+				return
+			}
 		}
 		s.peerAuthOk = true
 	}
@@ -427,12 +432,12 @@ func (s *ServerConn) handleClientFinished(msg []byte) {
 }
 
 // handleClientCertificate parses the client's Certificate message
-// (RFC 8446 section 4.4.2), mirroring ClientConn.handleCertificate
+// (RFC 8446 section 4.4.2), mirroring ClientConnT.handleCertificate
 // with one difference: an EMPTY chain is not a parse failure here --
 // RFC 8446 lets a client decline a CertificateRequest by sending one.
 // Whether that's acceptable is handleClientFinished's call, which
 // enforces this server's "a client certificate is required" policy.
-func (s *ServerConn) handleClientCertificate(body []byte) {
+func (s *ServerConnT) handleClientCertificate(body []byte) {
 	if len(body) < 1 {
 		s.fail("tls13: truncated Certificate")
 		return
@@ -510,15 +515,16 @@ func (s *ServerConn) handleClientCertificate(body []byte) {
 
 // handleClientCertificateVerify is the proof that the client holds
 // the certificate's private key (RFC 8446 section 4.4.3), mirroring
-// ClientConn.handleCertificateVerify with the client's context
+// ClientConnT.handleCertificateVerify with the client's context
 // string.
-func (s *ServerConn) handleClientCertificateVerify(body []byte) {
+func (s *ServerConnT) handleClientCertificateVerify(body []byte) {
 	if !s.haveClientLeaf || !s.haveThClientCerts {
 		s.fail("tls13: CertificateVerify before Certificate")
 		return
 	}
 	preamble := certificateVerifyPreamble(s.thClientCerts, certVerifyContextClient)
-	if err := verifyCertificateVerify(s.clientLeaf, preamble, body); err != nil {
+	err := verifyCertificateVerify(s.clientLeaf, preamble, body)
+	if err != nil {
 		s.fail("tls13: " + err.Error())
 		return
 	}
@@ -528,7 +534,7 @@ func (s *ServerConn) handleClientCertificateVerify(body []byte) {
 // buildServerHello writes the ServerHello body. Mirrors
 // buildClientHello's shape; echoes the client's legacy_session_id and
 // the one cipher suite this server ever accepts.
-func buildServerHello(s *ServerConn, w *wireWriter, serverRandom [32]byte, sessionID []byte) {
+func buildServerHello(s *ServerConnT, w *wireWriterT, serverRandom [32]byte, sessionID []byte) {
 	w.u16(0x0303) // legacy_version, always TLS 1.2 here
 	w.bytes(serverRandom[:])
 
@@ -566,7 +572,7 @@ func buildServerHello(s *ServerConn, w *wireWriter, serverRandom [32]byte, sessi
 // empty extensions list, unless the client offered ALPN with
 // "http/1.1", in which case that one protocol is echoed back. No
 // general ALPN negotiation beyond that.
-func buildEncryptedExtensions(w *wireWriter, alpnHTTP11 bool) {
+func buildEncryptedExtensions(w *wireWriterT, alpnHTTP11 bool) {
 	extAt := w.len16()
 
 	if alpnHTTP11 {
@@ -589,7 +595,7 @@ func buildEncryptedExtensions(w *wireWriter, alpnHTTP11 bool) {
 // doesn't need to parse this to know what to offer (it only ever has
 // an Ed25519 identity to offer anyway), so nothing on that side
 // parses it either.
-func buildCertificateRequestMsg(w *wireWriter) {
+func buildCertificateRequestMsg(w *wireWriterT) {
 	w.u8(0) // certificate_request_context length 0
 
 	extAt := w.len16()
@@ -608,7 +614,7 @@ var errCertificateTooLarge = errors.New("certificate message too large")
 // section 4.4.2) for certs (leaf first), each with a zero-length
 // per-entry extensions list. Every length here is known before any
 // byte is written, so this builds the message directly rather than
-// through wireWriter's two-pass length-patching (which only handles
+// through wireWriterT's two-pass length-patching (which only handles
 // 16-bit lengths; this message's list/entry lengths are 24-bit).
 func buildCertificateMsg(certs [][]byte) ([]byte, error) {
 	total := 1 + 3 // certificate_request_context length (0) + certificate_list length

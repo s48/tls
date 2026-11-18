@@ -30,7 +30,8 @@ func TestPlainLeaf(t *testing.T) {
 	if len(c.RSAModulus) != 256 {
 		t.Errorf("len(RSAModulus) = %d, want 256 (2048-bit, sign padding removed)", len(c.RSAModulus))
 	}
-	if n := len(c.RSAExponent); n < 1 || 4 < n {
+	n := len(c.RSAExponent)
+	if n < 1 || 4 < n {
 		t.Errorf("len(RSAExponent) = %d, want 1..4", n)
 	}
 	if c.SigAlg != SigRSAPKCS1SHA256 {
@@ -66,7 +67,8 @@ func TestPlainLeaf(t *testing.T) {
 		{"", false, "empty host matches nothing"},
 	}
 	for _, tc := range cases {
-		if got := c.MatchesHost(tc.host); got != tc.want {
+		got := c.MatchesHost(tc.host)
+		if got != tc.want {
 			t.Errorf("MatchesHost(%q) = %v, want %v (%s)", tc.host, got, tc.want, tc.desc)
 		}
 	}
@@ -89,7 +91,8 @@ func TestWildcardLeaf(t *testing.T) {
 		{"example.com", false, "wildcard does not match the bare domain"},
 	}
 	for _, tc := range cases {
-		if got := c.MatchesHost(tc.host); got != tc.want {
+		got := c.MatchesHost(tc.host)
+		if got != tc.want {
 			t.Errorf("MatchesHost(%q) = %v, want %v (%s)", tc.host, got, tc.want, tc.desc)
 		}
 	}
@@ -192,8 +195,9 @@ func TestKeyUsageBitOrder(t *testing.T) {
 		0x03, 0x02, 0x03, 0x04, // BIT STRING, len 2, unused=3, bits=0x04
 	}
 
-	c := &Certificate{}
-	if err := parseExtensions(c, ext); err != nil {
+	c := &CertificateT{}
+	err := parseExtensions(c, ext)
+	if err != nil {
 		t.Fatalf("parseExtensions: %v", err)
 	}
 	if !c.HasKeyUsage {
@@ -221,8 +225,9 @@ func TestUnknownCriticalExtensionRefused(t *testing.T) {
 		0x01, 0x01, 0xFF, // BOOLEAN TRUE
 		0x04, 0x00, // OCTET STRING, empty
 	}
-	c := &Certificate{}
-	if err := parseExtensions(c, ext); err == nil {
+	c := &CertificateT{}
+	err := parseExtensions(c, ext)
+	if err == nil {
 		t.Error("expected refusal of an unrecognized critical extension, got nil error")
 	}
 }
@@ -235,8 +240,9 @@ func TestUnknownNonCriticalExtensionSkipped(t *testing.T) {
 		0x06, 0x03, 0x2A, 0x03, 0x04, // OID 1.2.3.4
 		0x04, 0x00, // OCTET STRING, empty (no critical BOOLEAN -> default false)
 	}
-	c := &Certificate{}
-	if err := parseExtensions(c, ext); err != nil {
+	c := &CertificateT{}
+	err := parseExtensions(c, ext)
+	if err != nil {
 		t.Errorf("expected a non-critical unknown extension to be skipped, got: %v", err)
 	}
 }
@@ -262,12 +268,14 @@ func TestInnerOuterSigAlgMismatch(t *testing.T) {
 	mutated := append([]byte(nil), orig...)
 	mutated[last+len(needle)-1] = 0x0C // -> rsaWithSha384, still a recognized OID
 
-	if _, err := Parse(mutated); err == nil {
+	_, err := Parse(mutated)
+	if err == nil {
 		t.Error("expected refusal on inner/outer signature algorithm mismatch, got nil error")
 	}
 
 	// Sanity: the unmodified certificate must still parse.
-	if _, err := Parse(orig); err != nil {
+	_, err = Parse(orig)
+	if err != nil {
 		t.Fatalf("unmodified plain.der failed to parse: %v", err)
 	}
 }

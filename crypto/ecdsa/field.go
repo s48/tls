@@ -131,7 +131,7 @@ func feReduceP384(c, p []uint32) []uint32 {
 	return out
 }
 
-func feReduce(c []uint32, cv *curveParams) []uint32 {
+func feReduce(c []uint32, cv *curveParamsT) []uint32 {
 	if cv.nl == 12 {
 		return feReduceP384(c, cv.p)
 	}
@@ -140,7 +140,7 @@ func feReduce(c []uint32, cv *curveParams) []uint32 {
 
 // feMul is schoolbook multiply then Solinas-reduce. Scalars mod n still use
 // Montgomery (limbs.go) since n is not a Solinas prime.
-func feMul(cv *curveParams, a, b []uint32) []uint32 {
+func feMul(cv *curveParamsT, a, b []uint32) []uint32 {
 	nl := cv.nl
 	c := make([]uint32, 2*nl)
 	for i := 0; i < nl; i++ {
@@ -159,6 +159,6 @@ func feMul(cv *curveParams, a, b []uint32) []uint32 {
 // (public values only), back in. The software path's field representation
 // is plain integers (no Montgomery form, unlike the scalar field mod n), so
 // this is just invMod against the curve's prime p.
-func feInv(cv *curveParams, a []uint32) []uint32 {
+func feInv(cv *curveParamsT, a []uint32) []uint32 {
 	return invMod(a, cv.p)
 }

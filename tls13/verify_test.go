@@ -33,11 +33,11 @@ func pickNow(t *testing.T, leaf []byte) int64 {
 	return c.NotBefore + 30*86400
 }
 
-// rootStore builds a RootFinder over a fixed set of root DER blobs,
+// rootStore builds a RootFinderT over a fixed set of root DER blobs,
 // matching on encoded Subject DN byte-for-byte, exactly as
 // verify_root_fn does in the C.
-func rootStore(roots ...[]byte) RootFinder {
-	parsed := make([]*x509.Certificate, 0, len(roots))
+func rootStore(roots ...[]byte) RootFinderT {
+	parsed := make([]*x509.CertificateT, 0, len(roots))
 	for _, r := range roots {
 		c, err := x509.Parse(r)
 		if err != nil {
@@ -45,7 +45,7 @@ func rootStore(roots ...[]byte) RootFinder {
 		}
 		parsed = append(parsed, c)
 	}
-	return func(issuerDN []byte) (*x509.Certificate, bool) {
+	return func(issuerDN []byte) (*x509.CertificateT, bool) {
 		for _, c := range parsed {
 			if string(c.Subject) == string(issuerDN) {
 				return c, true
@@ -55,7 +55,7 @@ func rootStore(roots ...[]byte) RootFinder {
 	}
 }
 
-func noRoots(issuerDN []byte) (*x509.Certificate, bool) { return nil, false }
+func noRoots(issuerDN []byte) (*x509.CertificateT, bool) { return nil, false }
 
 func TestValidChains(t *testing.T) {
 	leafr, interr, rootr := load(t, "leafr"), load(t, "interr"), load(t, "rootr")
@@ -63,13 +63,16 @@ func TestValidChains(t *testing.T) {
 	now := pickNow(t, leafr)
 	roots := rootStore(rootr, roote)
 
-	if err := VerifyChain([][]byte{leafr, interr}, "example.test", now, roots); err != nil {
+	err := VerifyChain([][]byte{leafr, interr}, "example.test", now, roots)
+	if err != nil {
 		t.Errorf("RSA chain should verify: %v", err)
 	}
-	if err := VerifyChain([][]byte{leafr, interr}, "www.example.test", now, roots); err != nil {
+	err = VerifyChain([][]byte{leafr, interr}, "www.example.test", now, roots)
+	if err != nil {
 		t.Errorf("wildcard SAN should match one label: %v", err)
 	}
-	if err := VerifyChain([][]byte{leafe}, "ec.example.test", now, roots); err != nil {
+	err = VerifyChain([][]byte{leafe}, "ec.example.test", now, roots)
+	if err != nil {
 		t.Errorf("ECDSA chain should verify: %v", err)
 	}
 }
@@ -80,10 +83,12 @@ func TestRejectsWrongHost(t *testing.T) {
 	now := pickNow(t, leafr)
 	roots := rootStore(rootr, roote)
 
-	if err := VerifyChain([][]byte{leafr, interr}, "attacker.test", now, roots); err == nil {
+	err := VerifyChain([][]byte{leafr, interr}, "attacker.test", now, roots)
+	if err == nil {
 		t.Error("accepted a certificate for a different host")
 	}
-	if err := VerifyChain([][]byte{leafr, interr}, "a.b.example.test", now, roots); err == nil {
+	err = VerifyChain([][]byte{leafr, interr}, "a.b.example.test", now, roots)
+	if err == nil {
 		t.Error("wildcard matched two labels")
 	}
 }
@@ -92,7 +97,8 @@ func TestRejectsUnknownRoot(t *testing.T) {
 	leafr, interr := load(t, "leafr"), load(t, "interr")
 	now := pickNow(t, leafr)
 
-	if err := VerifyChain([][]byte{leafr, interr}, "example.test", now, noRoots); err == nil {
+	err := VerifyChain([][]byte{leafr, interr}, "example.test", now, noRoots)
+	if err == nil {
 		t.Error("accepted a chain with no known root")
 	}
 }
@@ -103,7 +109,8 @@ func TestRejectsSelfSignedRootFromServer(t *testing.T) {
 
 	// The simplest forged chain there is: the server supplies its
 	// own self-signed root, and nothing locally trusts it.
-	if err := VerifyChain([][]byte{leafr, interr, rootr}, "example.test", now, noRoots); err == nil {
+	err := VerifyChain([][]byte{leafr, interr, rootr}, "example.test", now, noRoots)
+	if err == nil {
 		t.Error("accepted a self-signed root supplied by the server")
 	}
 }
@@ -115,7 +122,8 @@ func TestRejectsNonCAIssuer(t *testing.T) {
 
 	// If this is accepted, anyone holding any valid certificate can
 	// issue certificates for every domain on the internet.
-	if err := VerifyChain([][]byte{under, notca}, "under.test", now, roots); err == nil {
+	err := VerifyChain([][]byte{under, notca}, "under.test", now, roots)
+	if err == nil {
 		t.Error("accepted a non-CA certificate used as an issuer")
 	}
 }
@@ -128,7 +136,8 @@ func TestRejectsTamperedCertificate(t *testing.T) {
 
 	tampered := append([]byte(nil), leafr...)
 	tampered[60] ^= 0x01 // flip a byte inside tbsCertificate; signature untouched
-	if err := VerifyChain([][]byte{tampered, interr}, "example.test", now, roots); err == nil {
+	err := VerifyChain([][]byte{tampered, interr}, "example.test", now, roots)
+	if err == nil {
 		t.Error("accepted a tampered certificate")
 	}
 }
@@ -139,7 +148,8 @@ func TestRejectsExpired(t *testing.T) {
 	now := pickNow(t, leafr)
 	roots := rootStore(rootr, roote)
 
-	if err := VerifyChain([][]byte{exp, interr}, "old.test", now, roots); err == nil {
+	err := VerifyChain([][]byte{exp, interr}, "old.test", now, roots)
+	if err == nil {
 		t.Error("accepted an expired certificate")
 	}
 }
@@ -148,7 +158,8 @@ func TestRejectsNoClock(t *testing.T) {
 	leafr, rootr, roote := load(t, "leafr"), load(t, "rootr"), load(t, "roote")
 	roots := rootStore(rootr, roote)
 
-	if err := VerifyChain([][]byte{leafr}, "example.test", 0, roots); err == nil {
+	err := VerifyChain([][]byte{leafr}, "example.test", 0, roots)
+	if err == nil {
 		t.Error("accepted a chain with no clock set")
 	}
 }
@@ -159,12 +170,14 @@ func TestRejectsStructural(t *testing.T) {
 	now := pickNow(t, leafr)
 	roots := rootStore(rootr, roote)
 
-	if err := VerifyChain(nil, "example.test", now, roots); err == nil {
+	err := VerifyChain(nil, "example.test", now, roots)
+	if err == nil {
 		t.Error("accepted an empty chain")
 	}
 
 	// Chain in the wrong order.
-	if err := VerifyChain([][]byte{interr, leafr}, "example.test", now, roots); err == nil {
+	err = VerifyChain([][]byte{interr, leafr}, "example.test", now, roots)
+	if err == nil {
 		t.Error("accepted a chain in the wrong order")
 	}
 
@@ -173,7 +186,8 @@ func TestRejectsStructural(t *testing.T) {
 	for i := range junk {
 		junk[i] = 0xA5
 	}
-	if err := VerifyChain([][]byte{junk}, "example.test", now, roots); err == nil {
+	err = VerifyChain([][]byte{junk}, "example.test", now, roots)
+	if err == nil {
 		t.Error("accepted garbage as a certificate")
 	}
 }
@@ -185,16 +199,19 @@ func TestP384Chain(t *testing.T) {
 	now := pickNow(t, leaf384)
 	roots := rootStore(root384)
 
-	if err := VerifyChain([][]byte{leaf384, int384}, "ecc.example.test", now, roots); err != nil {
+	err := VerifyChain([][]byte{leaf384, int384}, "ecc.example.test", now, roots)
+	if err != nil {
 		t.Errorf("P-384 intermediate over P-256 leaf should verify: %v", err)
 	}
-	if err := VerifyChain([][]byte{leaf384, int384}, "attacker.test", now, roots); err == nil {
+	err = VerifyChain([][]byte{leaf384, int384}, "attacker.test", now, roots)
+	if err == nil {
 		t.Error("P-384 chain accepted the wrong host")
 	}
 
 	tampered := append([]byte(nil), leaf384...)
 	tampered[60] ^= 0x01
-	if err := VerifyChain([][]byte{tampered, int384}, "ecc.example.test", now, roots); err == nil {
+	err = VerifyChain([][]byte{tampered, int384}, "ecc.example.test", now, roots)
+	if err == nil {
 		t.Error("P-384 chain accepted a tampered certificate")
 	}
 }
@@ -204,7 +221,8 @@ func TestRSASHA384Chain(t *testing.T) {
 	now := pickNow(t, leaf)
 	roots := rootStore(root)
 
-	if err := VerifyChain([][]byte{leaf}, "rsa384.example.test", now, roots); err != nil {
+	err := VerifyChain([][]byte{leaf}, "rsa384.example.test", now, roots)
+	if err != nil {
 		t.Errorf("RSA/SHA-384 chain should verify: %v", err)
 	}
 }
@@ -217,7 +235,8 @@ func TestAnchorsEarlyWithoutSkippingAChecks(t *testing.T) {
 	// Extra certificate after the anchor: the intermediate is issued
 	// by a root we hold, so everything beyond it is irrelevant — but
 	// the leaf's own signature must still be verified.
-	if err := VerifyChain([][]byte{leaf, inter, root}, "example.test", now, roots); err != nil {
+	err := VerifyChain([][]byte{leaf, inter, root}, "example.test", now, roots)
+	if err != nil {
 		t.Errorf("should anchor early and ignore the trailing certificate: %v", err)
 	}
 
@@ -225,7 +244,8 @@ func TestAnchorsEarlyWithoutSkippingAChecks(t *testing.T) {
 	// it through.
 	tampered := append([]byte(nil), leaf...)
 	tampered[60] ^= 0x01
-	if err := VerifyChain([][]byte{tampered, inter, root}, "example.test", now, roots); err == nil {
+	err = VerifyChain([][]byte{tampered, inter, root}, "example.test", now, roots)
+	if err == nil {
 		t.Error("a tampered leaf below the anchor was not caught")
 	}
 }
@@ -248,7 +268,8 @@ func TestSelfSignedEd25519ChainVerifies(t *testing.T) {
 	now := pickNow(t, id.CertDER)
 	roots := rootStore(id.CertDER)
 
-	if err := VerifyChain([][]byte{id.CertDER}, "ed25519.example.test", now, roots); err != nil {
+	err = VerifyChain([][]byte{id.CertDER}, "ed25519.example.test", now, roots)
+	if err != nil {
 		t.Errorf("self-signed Ed25519 chain should verify: %v", err)
 	}
 }
@@ -266,11 +287,13 @@ func TestVerifyClientChainIgnoresHostname(t *testing.T) {
 	now := pickNow(t, id.CertDER)
 	roots := rootStore(id.CertDER)
 
-	if err := VerifyClientChain([][]byte{id.CertDER}, now, roots); err != nil {
+	err = VerifyClientChain([][]byte{id.CertDER}, now, roots)
+	if err != nil {
 		t.Errorf("self-signed Ed25519 client chain should verify: %v", err)
 	}
 
-	if err := VerifyChain([][]byte{id.CertDER}, "some-other-host.test", now, roots); err == nil {
+	err = VerifyChain([][]byte{id.CertDER}, "some-other-host.test", now, roots)
+	if err == nil {
 		t.Error("VerifyChain should reject a hostname the certificate doesn't cover")
 	}
 }
@@ -285,7 +308,8 @@ func TestVerifyClientChainRejectsUnknownRoot(t *testing.T) {
 	}
 	now := pickNow(t, id.CertDER)
 
-	if err := VerifyClientChain([][]byte{id.CertDER}, now, noRoots); err == nil {
+	err = VerifyClientChain([][]byte{id.CertDER}, now, noRoots)
+	if err == nil {
 		t.Error("VerifyClientChain accepted a chain with no known root")
 	}
 }
@@ -296,7 +320,8 @@ func TestEcdsaSplitAcceptsWellFormed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if _, _, err := ecdsaSplit(c.Signature); err != nil {
+	_, _, err = ecdsaSplit(c.Signature)
+	if err != nil {
 		t.Errorf("ecdsaSplit rejected a real signature: %v", err)
 	}
 }
@@ -312,7 +337,8 @@ func TestEcdsaSplitRejectsTrailingBytes(t *testing.T) {
 	body := append(append(append([]byte{}, one...), two...), three...)
 	sig := derTLV(0x30, body)
 
-	if _, _, err := ecdsaSplit(sig); err == nil {
+	_, _, err := ecdsaSplit(sig)
+	if err == nil {
 		t.Error("ecdsaSplit accepted a third element after r and s")
 	}
 }

@@ -23,7 +23,7 @@ func decode(t *testing.T, s string) [32]byte {
 // RFC 7748 section 5.2.
 func TestRFC7748Vectors(t *testing.T) {
 	cases := []struct {
-		scalar, point, result string
+		scalar, pointT, result string
 	}{
 		{
 			"a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4",
@@ -39,9 +39,9 @@ func TestRFC7748Vectors(t *testing.T) {
 
 	for i, c := range cases {
 		scalar := decode(t, c.scalar)
-		point := decode(t, c.point)
+		pointT := decode(t, c.pointT)
 		want := decode(t, c.result)
-		got := X25519(scalar, point)
+		got := X25519(scalar, pointT)
 		if got != want {
 			t.Errorf("case %d: got %x, want %x", i, got, want)
 		}

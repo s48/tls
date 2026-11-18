@@ -8,10 +8,10 @@ import "encoding/binary"
 const Size = 64
 const BlockSize = 128
 
-// Digest is a plain value struct: copying it by value (snapshot := *d)
+// DigestT is a plain value struct: copying it by value (snapshot := *d)
 // yields an independent, correct hash state, which the TLS transcript code
 // relies on.
-type Digest struct {
+type DigestT struct {
 	h     [8]uint64
 	buf   [BlockSize]byte
 	nBuf  int
@@ -25,16 +25,16 @@ var StdIV = [8]uint64{
 	0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
 }
 
-func New() *Digest { return NewWithState(StdIV) }
+func New() *DigestT { return NewWithState(StdIV) }
 
-// NewWithState starts a Digest from a custom initial hash-state vector
+// NewWithState starts a DigestT from a custom initial hash-state vector
 // instead of the standard SHA-512 IV, mirroring how the C sha384.c reuses
 // crypto_sha512_ctx with a different IV.
-func NewWithState(h [8]uint64) *Digest {
-	return &Digest{h: h}
+func NewWithState(h [8]uint64) *DigestT {
+	return &DigestT{h: h}
 }
 
-func (d *Digest) addLength(bits uint64) {
+func (d *DigestT) addLength(bits uint64) {
 	old := d.lenLo
 	d.lenLo += bits
 	if d.lenLo < old {
@@ -42,7 +42,7 @@ func (d *Digest) addLength(bits uint64) {
 	}
 }
 
-func (d *Digest) Write(p []byte) (int, error) {
+func (d *DigestT) Write(p []byte) (int, error) {
 	total := len(p)
 	d.addLength(uint64(total) * 8)
 	if 0 < d.nBuf {
@@ -68,7 +68,7 @@ func (d *Digest) Write(p []byte) (int, error) {
 // Sum appends the current hash to dst without modifying the receiver's
 // state, so further Writes may follow (Go hash.Hash contract), unlike the
 // C's destructive crypto_sha512_final.
-func (d *Digest) Sum(dst []byte) []byte {
+func (d *DigestT) Sum(dst []byte) []byte {
 	work := *d // by-value copy: finalize on the copy, leave d untouched
 
 	tail := make([]byte, 0, BlockSize*2)
@@ -133,7 +133,7 @@ var k = [80]uint64{
 	0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
 }
 
-func (d *Digest) compress(block []byte) {
+func (d *DigestT) compress(block []byte) {
 	var w [80]uint64
 	for i := 0; i < 16; i++ {
 		w[i] = binary.BigEndian.Uint64(block[i*8:])

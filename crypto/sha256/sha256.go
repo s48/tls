@@ -31,29 +31,29 @@ var initState = [8]uint32{
 	0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 }
 
-// Digest is a plain value type: copying it by value (snapshot := *d, or
+// DigestT is a plain value type: copying it by value (snapshot := *d, or
 // snapshot := d for a value receiver) yields an independent, correct
 // snapshot of the hash state at that point, since there are no pointers
 // or slices aliasing shared backing storage. This is relied on by the
 // TLS 1.3 handshake transcript, which must snapshot the running hash
 // before hashing each new message.
-type Digest struct {
+type DigestT struct {
 	state  [8]uint32
 	count  uint64
 	buf    [BlockSize]byte
 	bufLen uint32
 }
 
-func New() *Digest {
-	d := &Digest{state: initState}
+func New() *DigestT {
+	d := &DigestT{state: initState}
 	return d
 }
 
 // BlockSize and Size mirror the package-level BlockSize/Size
-// constants, as methods, for callers that have a *Digest rather than
+// constants, as methods, for callers that have a *DigestT rather than
 // the package in hand.
-func (d *Digest) BlockSize() int { return BlockSize }
-func (d *Digest) Size() int      { return Size }
+func (d *DigestT) BlockSize() int { return BlockSize }
+func (d *DigestT) Size() int      { return Size }
 
 func rotr(x uint32, n uint32) uint32 { return (x >> n) | (x << (32 - n)) }
 
@@ -93,7 +93,7 @@ func compress(state *[8]uint32, block []byte) {
 	state[7] += h
 }
 
-func (d *Digest) Write(p []byte) (int, error) {
+func (d *DigestT) Write(p []byte) (int, error) {
 	total := len(p)
 	d.count += uint64(len(p))
 
@@ -127,7 +127,7 @@ func (d *Digest) Write(p []byte) (int, error) {
 // Sum appends the current digest to dst and returns the resulting slice.
 // It does not modify d, so further Writes after Sum continue correctly
 // (matching Go's hash.Hash contract, unlike the C's destructive _final).
-func (d *Digest) Sum(dst []byte) []byte {
+func (d *DigestT) Sum(dst []byte) []byte {
 	// Finish on a copy so d itself is left untouched.
 	tmp := *d
 

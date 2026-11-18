@@ -76,9 +76,9 @@ func bytesFromLimbs(out []byte, limbs []uint32, nb int) {
 
 // -- cross-check against Go stdlib crypto/ecdsa (test code only) --
 
-type ecdsaSig struct{ R, S *big.Int }
+type ecdsaSigT struct{ R, S *big.Int }
 
-func stdlibCurve(c Curve) elliptic.Curve {
+func stdlibCurve(c CurveT) elliptic.Curve {
 	if c == P384 {
 		return elliptic.P384()
 	}
@@ -90,7 +90,7 @@ func uncompressedPoint(curve elliptic.Curve, x, y *big.Int) []byte {
 }
 
 func TestCrossCheckAgainstStdlib(t *testing.T) {
-	for _, c := range []Curve{P256, P384} {
+	for _, c := range []CurveT{P256, P384} {
 		ec := stdlibCurve(c)
 		priv, err := ecdsa.GenerateKey(ec, rand.Reader)
 		if err != nil {
@@ -159,12 +159,13 @@ func TestDERStyleSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := asn1.Marshal(ecdsaSig{R: r, S: s})
+	der, err := asn1.Marshal(ecdsaSigT{R: r, S: s})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var sig ecdsaSig
-	if _, err := asn1.Unmarshal(der, &sig); err != nil {
+	var sig ecdsaSigT
+	_, err = asn1.Unmarshal(der, &sig)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if !Verify(P256, pub, sig.R.Bytes(), sig.S.Bytes(), h[:]) {

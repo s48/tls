@@ -35,9 +35,9 @@ import (
 // unbounded. Matches zeitlos's VERIFY_MAX_CHAIN.
 const MaxChain = 5
 
-// RootFinder looks up a trusted root whose Subject equals issuerDN
+// RootFinderT looks up a trusted root whose Subject equals issuerDN
 // (compared byte for byte, as encoded) and returns it if found.
-type RootFinder func(issuerDN []byte) (*x509.Certificate, bool)
+type RootFinderT func(issuerDN []byte) (*x509.CertificateT, bool)
 
 // VerifyChain checks chain (leaf-first raw DER certificates, as a TLS
 // server sends them) against host and now (Unix seconds; 0 means the
@@ -46,7 +46,7 @@ type RootFinder func(issuerDN []byte) (*x509.Certificate, bool)
 //
 // It returns nil only if the chain is valid for host at now and
 // terminates at a certificate findRoot recognizes.
-func VerifyChain(chain [][]byte, host string, now int64, findRoot RootFinder) error {
+func VerifyChain(chain [][]byte, host string, now int64, findRoot RootFinderT) error {
 	parsed, err := parseChain(chain)
 	if err != nil {
 		return err
@@ -67,7 +67,7 @@ func VerifyChain(chain [][]byte, host string, now int64, findRoot RootFinder) er
 // VerifyClientChain is VerifyChain without the hostname check, for a
 // server authenticating a client certificate during mTLS -- a client
 // identity has no hostname to match against.
-func VerifyClientChain(chain [][]byte, now int64, findRoot RootFinder) error {
+func VerifyClientChain(chain [][]byte, now int64, findRoot RootFinderT) error {
 	parsed, err := parseChain(chain)
 	if err != nil {
 		return err
@@ -77,7 +77,7 @@ func VerifyClientChain(chain [][]byte, now int64, findRoot RootFinder) error {
 
 // parseChain bounds-checks and parses chain (leaf-first raw DER
 // certificates), shared by VerifyChain and VerifyClientChain.
-func parseChain(chain [][]byte) ([]*x509.Certificate, error) {
+func parseChain(chain [][]byte) ([]*x509.CertificateT, error) {
 	n := len(chain)
 	if n == 0 {
 		return nil, errors.New("the server sent no certificates")
@@ -86,7 +86,7 @@ func parseChain(chain [][]byte) ([]*x509.Certificate, error) {
 		return nil, errors.New("certificate chain too long")
 	}
 
-	parsed := make([]*x509.Certificate, n)
+	parsed := make([]*x509.CertificateT, n)
 	for i, der := range chain {
 		c, err := x509.Parse(der)
 		if err != nil {
@@ -101,7 +101,7 @@ func parseChain(chain [][]byte) ([]*x509.Certificate, error) {
 // trust anchor findRoot recognizes. Shared by VerifyChain and
 // VerifyClientChain, which differ only in whether a hostname is
 // checked first.
-func verifyChainTrust(parsed []*x509.Certificate, now int64, findRoot RootFinder) error {
+func verifyChainTrust(parsed []*x509.CertificateT, now int64, findRoot RootFinderT) error {
 	// now == 0 means the caller has no trustworthy clock. That is
 	// NOT a reason to skip the check: an expired certificate is the
 	// normal state of a certificate whose key has since been
@@ -128,10 +128,12 @@ func verifyChainTrust(parsed []*x509.Certificate, now int64, findRoot RootFinder
 	for i, c := range parsed {
 		if 0 < i {
 			// parsed[i] is being used as a CA for parsed[i-1].
-			if err := caUsable(c, i-1); err != nil {
+			err := caUsable(c, i-1)
+			if err != nil {
 				return err
 			}
-			if err := signatureOK(parsed[i-1], c); err != nil {
+			err = signatureOK(parsed[i-1], c)
+			if err != nil {
 				return err
 			}
 		}
@@ -159,10 +161,12 @@ func verifyChainTrust(parsed []*x509.Certificate, now int64, findRoot RootFinder
 		if !root.ValidAt(now) {
 			return errors.New("the trusted root for this chain has expired")
 		}
-		if err := caUsable(root, i); err != nil {
+		err := caUsable(root, i)
+		if err != nil {
 			return err
 		}
-		if err := signatureOK(c, root); err != nil {
+		err = signatureOK(c, root)
+		if err != nil {
 			return err
 		}
 		return nil
@@ -171,7 +175,7 @@ func verifyChainTrust(parsed []*x509.Certificate, now int64, findRoot RootFinder
 	return errors.New("the certificate chain does not lead to a known root")
 }
 
-func lookupRoot(findRoot RootFinder, issuerDN []byte) (*x509.Certificate, bool) {
+func lookupRoot(findRoot RootFinderT, issuerDN []byte) (*x509.CertificateT, bool) {
 	if findRoot == nil {
 		return nil, false
 	}
@@ -180,7 +184,7 @@ func lookupRoot(findRoot RootFinder, issuerDN []byte) (*x509.Certificate, bool) 
 
 // caUsable reports whether c looks like a usable CA for signing the
 // certificate depthBelow links below it.
-func caUsable(c *x509.Certificate, depthBelow int) error {
+func caUsable(c *x509.CertificateT, depthBelow int) error {
 	// RFC 5280 4.2.1.9: a v3 CA certificate must carry
 	// basicConstraints with cA true. A certificate without it is an
 	// end-entity certificate, and treating one as a CA is the single
@@ -208,7 +212,7 @@ func caUsable(c *x509.Certificate, depthBelow int) error {
 
 // signatureOK reports whether child is correctly signed by parent's
 // key.
-func signatureOK(child, parent *x509.Certificate) error {
+func signatureOK(child, parent *x509.CertificateT) error {
 	var hash []byte
 	switch child.SigAlg {
 	case x509.SigRSAPKCS1SHA384, x509.SigECDSASHA384:
@@ -242,7 +246,7 @@ func signatureOK(child, parent *x509.Certificate) error {
 		return nil
 
 	case x509.SigECDSASHA256, x509.SigECDSASHA384:
-		var curve ecdsa.Curve
+		var curve ecdsa.CurveT
 		switch parent.KeyAlg {
 		case x509.KeyECP256:
 			curve = ecdsa.P256

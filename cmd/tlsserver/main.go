@@ -2,7 +2,7 @@
 // fresh self-signed Ed25519 identity, listens, and answers every
 // connection's application data with one fixed HTTP/1.1 response. It
 // is fresh code -- not a port of anything in zeitlos, which has no
-// server -- wiring the tls13 package's ServerConn to real net.Conns.
+// server -- wiring the tls13 package's ServerConnT to real net.Conns.
 package main
 
 import (
@@ -85,7 +85,7 @@ func main() {
 	}
 }
 
-func serve(raw net.Conn, identity *selfsigned.Identity, requireClientCert bool, wantClientFP [32]byte) {
+func serve(raw net.Conn, identity *selfsigned.IdentityT, requireClientCert bool, wantClientFP [32]byte) {
 	defer raw.Close()
 
 	var sendErr error
@@ -97,7 +97,7 @@ func serve(raw net.Conn, identity *selfsigned.Identity, requireClientCert bool, 
 	}
 
 	sentResponse := false
-	var conn *tls13.ServerConn
+	var conn *tls13.ServerConnT
 	data := func(p []byte) {
 		if sentResponse || len(p) == 0 {
 			return
@@ -107,7 +107,8 @@ func serve(raw net.Conn, identity *selfsigned.Identity, requireClientCert bool, 
 		resp := fmt.Sprintf(
 			"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
 			len(body), body)
-		if err := conn.Write([]byte(resp)); err != nil {
+		err := conn.Write([]byte(resp))
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "write: %v\n", err)
 		}
 		// "Connection: close" at the HTTP layer needs a close_notify

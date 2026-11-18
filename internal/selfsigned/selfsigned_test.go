@@ -18,7 +18,7 @@ func TestGenerate(t *testing.T) {
 
 	wantPub := ed25519.PublicKey(id.Seed)
 	if id.Pub != wantPub {
-		t.Errorf("Identity.Pub = %x, want ed25519.PublicKey(Seed) = %x", id.Pub, wantPub)
+		t.Errorf("IdentityT.Pub = %x, want ed25519.PublicKey(Seed) = %x", id.Pub, wantPub)
 	}
 
 	c, err := x509.Parse(id.CertDER)

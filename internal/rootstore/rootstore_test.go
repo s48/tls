@@ -6,8 +6,8 @@ import (
 	"tls13/tls13"
 )
 
-// Compile-time check that Store.Find satisfies tls13.RootFinder.
-var _ tls13.RootFinder = (*Store)(nil).Find
+// Compile-time check that StoreT.Find satisfies tls13.RootFinderT.
+var _ tls13.RootFinderT = (*StoreT)(nil).Find
 
 func TestLoadEmbedded(t *testing.T) {
 	s, err := Load(cacertPEM)
@@ -47,7 +47,8 @@ func TestFindMiss(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if _, ok := s.Find([]byte("this is not a real DN")); ok {
+	_, ok := s.Find([]byte("this is not a real DN"))
+	if ok {
 		t.Fatal("Find unexpectedly matched a bogus DN")
 	}
 }

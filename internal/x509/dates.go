@@ -53,7 +53,8 @@ func parseTime(tag byte, v []byte) (int64, bool) {
 			return 0, false
 		}
 		var n int
-		if n, ok = digits2(p); !ok {
+		n, ok = digits2(p)
+		if !ok {
 			return 0, false
 		}
 		// RFC 5280: 00-49 means 2000-2049, 50-99 means 1950-1999.
@@ -81,19 +82,24 @@ func parseTime(tag byte, v []byte) (int64, bool) {
 	}
 
 	var ok2, ok3, ok4, ok5 bool
-	if mon, ok = digits2(p); !ok {
+	mon, ok = digits2(p)
+	if !ok {
 		return 0, false
 	}
-	if day, ok2 = digits2(p[2:]); !ok2 {
+	day, ok2 = digits2(p[2:])
+	if !ok2 {
 		return 0, false
 	}
-	if hh, ok3 = digits2(p[4:]); !ok3 {
+	hh, ok3 = digits2(p[4:])
+	if !ok3 {
 		return 0, false
 	}
-	if mm, ok4 = digits2(p[6:]); !ok4 {
+	mm, ok4 = digits2(p[6:])
+	if !ok4 {
 		return 0, false
 	}
-	if ss, ok5 = digits2(p[8:]); !ok5 {
+	ss, ok5 = digits2(p[8:])
+	if !ok5 {
 		return 0, false
 	}
 

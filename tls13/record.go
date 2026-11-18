@@ -42,8 +42,8 @@ func plaintextRecordBytes(recType byte, body []byte) ([]byte, error) {
 // sealRecord builds one encrypted TLS 1.3 record for innerType/body
 // under key/iv at sequence number seq. Role-agnostic: a client and a
 // server call this identically, each with its own key/iv/seq --
-// which, since connCore holds the role-agnostic parts of both, means
-// in practice this is called from exactly one place, connCore's
+// which, since connCoreT holds the role-agnostic parts of both, means
+// in practice this is called from exactly one place, connCoreT's
 // sendRecord.
 //
 // TLS 1.3 wraps everything after the handshake keys are established

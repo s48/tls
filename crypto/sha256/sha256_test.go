@@ -82,7 +82,7 @@ func TestSumNonDestructive(t *testing.T) {
 }
 
 // TestSnapshot verifies the by-value-copy property the TLS transcript
-// trick depends on: a copy of a *Digest's value, taken mid-stream, must
+// trick depends on: a copy of a *DigestT's value, taken mid-stream, must
 // be unaffected by further Writes to the original, and must itself
 // still produce the correct digest for the data it had seen at copy time.
 func TestSnapshot(t *testing.T) {

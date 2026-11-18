@@ -8,7 +8,7 @@
 //
 // -- transport agnostic, on purpose --
 //
-// Neither ClientConn nor ServerConn ever touches a socket. Ciphertext
+// Neither ClientConnT nor ServerConnT ever touches a socket. Ciphertext
 // arrives through Feed and leaves through the send callback passed to
 // New/NewServer, so the same connection can run against any
 // transport; cmd/tlsclient and cmd/tlsserver wire them to a real
@@ -34,7 +34,7 @@
 //
 //   - No session resumption or 0-RTT.
 //   - No client certificates. A CertificateRequest is answered with
-//     an empty Certificate; ServerConn never sends one.
+//     an empty Certificate; ServerConnT never sends one.
 //   - No HelloRetryRequest. Detected and reported as an error.
 //   - No renegotiation (not a TLS 1.3 concept).
 //   - KeyUpdate IS handled, because a long-lived connection will get
@@ -50,26 +50,26 @@ import (
 	"tls13/internal/x509"
 )
 
-// SendFunc is called with ciphertext (or, before the handshake
+// SendFuncT is called with ciphertext (or, before the handshake
 // encrypts, plaintext records) to put on the wire.
-type SendFunc func(data []byte)
+type SendFuncT func(data []byte)
 
-// DataFunc is called with decrypted application data.
-type DataFunc func(data []byte)
+// DataFuncT is called with decrypted application data.
+type DataFuncT func(data []byte)
 
-// PinFunc authenticates a server by TOFU pinning instead of a
+// PinFuncT authenticates a server by TOFU pinning instead of a
 // certificate chain (for protocols like Gemini, where servers
 // typically present self-signed certificates). It is called once per
 // handshake, after CertificateVerify has already proved the peer
 // holds the leaf's private key, with the SHA-256 of the leaf's
 // SubjectPublicKeyInfo. It returns ok=true to accept, or ok=false and
 // an optional human-readable reason to refuse.
-type PinFunc func(host string, spkiSHA256 [32]byte) (ok bool, reason string)
+type PinFuncT func(host string, spkiSHA256 [32]byte) (ok bool, reason string)
 
-type connState uint8
+type connStateT uint8
 
 const (
-	stateInit connState = iota
+	stateInit connStateT = iota
 	stateWaitSH
 	stateWaitEncrypted // EE, Certificate, CertificateVerify
 	// stateWaitFinished exists only for parity with tls.c's
@@ -82,23 +82,23 @@ const (
 	stateError
 )
 
-// ClientConn is one TLS 1.3 client connection. It is large -- the
+// ClientConnT is one TLS 1.3 client connection. It is large -- the
 // record and certificate reassembly buffers dominate -- and, like
 // tls_ctx_t, is meant to be used one connection at a time via New,
-// not shared. Everything it shares with ServerConn (the record layer,
+// not shared. Everything it shares with ServerConnT (the record layer,
 // handshake reassembly, Write/Close/Progress) lives in the embedded
-// connCore; see connCore.go.
-type ClientConn struct {
-	connCore
+// connCoreT; see connCoreT.go.
+type ClientConnT struct {
+	connCoreT
 
 	host string
 
-	state connState
+	state connStateT
 
 	// -- authentication configuration --
 	verifyNow int64
-	findRoot  RootFinder
-	pinFunc   PinFunc
+	findRoot  RootFinderT
+	pinFunc   PinFuncT
 
 	// -- key exchange --
 	priv, pub               [32]byte
@@ -107,9 +107,9 @@ type ClientConn struct {
 	// -- certificate chain --
 	findRootSet   bool
 	certBodyArr   [maxCert]byte
-	certBody      buffer
+	certBody      bufferT
 	chain         [][]byte // views into certBodyArr
-	leaf          *x509.Certificate
+	leaf          *x509.CertificateT
 	haveLeaf      bool
 	certRequested bool
 
@@ -120,7 +120,7 @@ type ClientConn struct {
 
 	// -- our own identity, for mTLS -- see SetClientCert. Optional:
 	// if the server never sends a CertificateRequest this is never
-	// used, and if one arrives without this configured, ClientConn
+	// used, and if one arrives without this configured, ClientConnT
 	// answers with an empty Certificate, as it always has.
 	clientCertDER  [][]byte
 	clientCertSeed [32]byte
@@ -132,8 +132,8 @@ type ClientConn struct {
 // called with ciphertext to put on the wire; data is called with
 // decrypted application data. Both may be called re-entrantly from
 // Feed.
-func New(host string, send SendFunc, data DataFunc) *ClientConn {
-	c := &ClientConn{host: host, state: stateInit}
+func New(host string, send SendFuncT, data DataFuncT) *ClientConnT {
+	c := &ClientConnT{host: host, state: stateInit}
 	c.send = send
 	c.data = data
 	c.recBody = newFixedBuf(c.recBodyArr[:])
@@ -146,7 +146,7 @@ func New(host string, send SendFunc, data DataFunc) *ClientConn {
 // seconds; 0 means the clock is not set, which chainverify treats as
 // a hard failure rather than license to skip date checks. Exactly one
 // of SetVerify and SetPin must be called before Start.
-func (c *ClientConn) SetVerify(now int64, findRoot RootFinder) {
+func (c *ClientConnT) SetVerify(now int64, findRoot RootFinderT) {
 	c.verifyNow = now
 	c.findRoot = findRoot
 	c.findRootSet = findRoot != nil
@@ -155,15 +155,15 @@ func (c *ClientConn) SetVerify(now int64, findRoot RootFinder) {
 // SetPin configures TOFU-pin authentication instead of a certificate
 // chain. Exactly one of SetVerify and SetPin must be called before
 // Start.
-func (c *ClientConn) SetPin(pin PinFunc) {
+func (c *ClientConnT) SetPin(pin PinFuncT) {
 	c.pinFunc = pin
 }
 
-// SetClientCert configures the certificate ClientConn presents if the
+// SetClientCert configures the certificate ClientConnT presents if the
 // server sends a CertificateRequest (mTLS) -- certDER leaf-first,
 // seed its Ed25519 private key. Optional, and unrelated to
 // SetVerify/SetPin, which authenticate the SERVER, not us.
-func (c *ClientConn) SetClientCert(certDER [][]byte, seed [32]byte) {
+func (c *ClientConnT) SetClientCert(certDER [][]byte, seed [32]byte) {
 	c.clientCertDER = certDER
 	c.clientCertSeed = seed
 	c.hasClientCert = true
@@ -172,20 +172,23 @@ func (c *ClientConn) SetClientCert(certDER [][]byte, seed [32]byte) {
 // Start builds and sends the ClientHello. It refuses (returning an
 // error without sending anything) unless exactly one of SetVerify or
 // SetPin was called first.
-func (c *ClientConn) Start() error {
+func (c *ClientConnT) Start() error {
 	hasVerify := c.findRootSet
 	hasPin := c.pinFunc != nil
 	if hasVerify == hasPin {
 		return errors.New("tls13: exactly one of SetVerify or SetPin must be configured")
 	}
 
-	if _, err := rand.Read(c.clientRandom[:]); err != nil {
+	_, err := rand.Read(c.clientRandom[:])
+	if err != nil {
 		return err
 	}
-	if _, err := rand.Read(c.sessionID[:]); err != nil {
+	_, err = rand.Read(c.sessionID[:])
+	if err != nil {
 		return err
 	}
-	if _, err := rand.Read(c.priv[:]); err != nil {
+	_, err = rand.Read(c.priv[:])
+	if err != nil {
 		return err
 	}
 	c.pub = curve25519.X25519PublicKey(c.priv)
@@ -219,39 +222,39 @@ func (c *ClientConn) Start() error {
 
 // Feed delivers ciphertext (or plaintext, before encryption starts)
 // read from the transport. The shared reassembly loop lives in
-// connCore.feed; hsBufferFor and processHandshakeMsg are this side's
-// own answers to the two things it needs from a ClientConn.
-func (c *ClientConn) Feed(data []byte) {
+// connCoreT.feed; hsBufferFor and processHandshakeMsg are this side's
+// own answers to the two things it needs from a ClientConnT.
+func (c *ClientConnT) Feed(data []byte) {
 	c.feed(data, c.hsBufferFor, c.processHandshakeMsg)
 }
 
 // Progress reports handshake progress, for diagnosing a flight that
 // never completes.
-func (c *ClientConn) Progress() (records, msgs uint32, lastType byte, state byte) {
+func (c *ClientConnT) Progress() (records, msgs uint32, lastType byte, state byte) {
 	records, msgs, lastType = c.progress()
 	return records, msgs, lastType, byte(c.state)
 }
 
-// fail shadows connCore's own, so that a failure routed through
-// ClientConn's dispatch (handshake.go) also updates c.state -- a
-// failure connCore detects on its own, inside the shared record or
+// fail shadows connCoreT's own, so that a failure routed through
+// ClientConnT's dispatch (handshake.go) also updates c.state -- a
+// failure connCoreT detects on its own, inside the shared record or
 // handshake-reassembly code, updates Failed()/Err() either way, just
 // without a more specific c.state to report through Progress.
-func (c *ClientConn) fail(why string) {
+func (c *ClientConnT) fail(why string) {
 	c.state = stateError
-	c.connCore.fail(why)
+	c.connCoreT.fail(why)
 }
 
-// markClosed shadows connCore's own for the same reason fail does.
-func (c *ClientConn) markClosed() {
+// markClosed shadows connCoreT's own for the same reason fail does.
+func (c *ClientConnT) markClosed() {
 	c.state = stateClosed
-	c.connCore.markClosed()
+	c.connCoreT.markClosed()
 }
 
 // hsBufferFor routes a Certificate message into its own larger
 // buffer -- it is the one message routinely larger than the rest --
 // and everything else into the general handshake-message buffer.
-func (c *ClientConn) hsBufferFor(hsType byte) buffer {
+func (c *ClientConnT) hsBufferFor(hsType byte) bufferT {
 	if hsType == hsCertificate {
 		return c.certBody
 	}

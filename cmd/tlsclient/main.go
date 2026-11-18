@@ -101,7 +101,8 @@ func main() {
 		conn.SetClientCert([][]byte{identity.CertDER}, identity.Seed)
 	}
 
-	if err := conn.Start(); err != nil {
+	err = conn.Start()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "start: %v\n", err)
 		os.Exit(1)
 	}
@@ -128,7 +129,8 @@ func main() {
 		if !sentRequest && conn.Established() {
 			sentRequest = true
 			req := "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n"
-			if err := conn.Write([]byte(req)); err != nil {
+			err := conn.Write([]byte(req))
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "write: %v\n", err)
 				os.Exit(1)
 			}

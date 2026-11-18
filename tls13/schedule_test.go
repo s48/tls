@@ -154,16 +154,19 @@ func TestExpandLabelLengthLimits(t *testing.T) {
 	for i := range longLabel {
 		longLabel[i] = 'a'
 	}
-	if _, err := ExpandLabel(secret, string(longLabel), nil, 32); err == nil {
+	_, err := ExpandLabel(secret, string(longLabel), nil, 32)
+	if err == nil {
 		t.Fatalf("expected error for label+prefix > 255 bytes")
 	}
 
 	longContext := make([]byte, 256)
-	if _, err := ExpandLabel(secret, "x", longContext, 32); err == nil {
+	_, err = ExpandLabel(secret, "x", longContext, 32)
+	if err == nil {
 		t.Fatalf("expected error for context > 255 bytes")
 	}
 
-	if _, err := ExpandLabel(secret, "x", nil, 0x10000); err == nil {
+	_, err = ExpandLabel(secret, "x", nil, 0x10000)
+	if err == nil {
 		t.Fatalf("expected error for length > 0xFFFF")
 	}
 }
@@ -227,21 +230,24 @@ func TestAEADRoundTrip(t *testing.T) {
 	// Tamper the ciphertext: must fail closed, no partial plaintext.
 	tamperedCT := append([]byte{}, ciphertext...)
 	tamperedCT[0] ^= 0x01
-	if out, ok := AEADOpen(key, nonce, ad, tamperedCT, tag); ok || out != nil {
+	out, ok := AEADOpen(key, nonce, ad, tamperedCT, tag)
+	if ok || out != nil {
 		t.Fatalf("AEADOpen accepted tampered ciphertext, or returned non-nil plaintext on failure: ok=%v out=%v", ok, out)
 	}
 
 	// Tamper the AD: must also fail closed.
 	tamperedAD := append([]byte{}, ad...)
 	tamperedAD[0] ^= 0x01
-	if out, ok := AEADOpen(key, nonce, tamperedAD, ciphertext, tag); ok || out != nil {
+	out, ok = AEADOpen(key, nonce, tamperedAD, ciphertext, tag)
+	if ok || out != nil {
 		t.Fatalf("AEADOpen accepted tampered AD, or returned non-nil plaintext on failure: ok=%v out=%v", ok, out)
 	}
 
 	// Tamper the tag: must also fail closed.
 	tamperedTag := tag
 	tamperedTag[0] ^= 0x01
-	if out, ok := AEADOpen(key, nonce, ad, ciphertext, tamperedTag); ok || out != nil {
+	out, ok = AEADOpen(key, nonce, ad, ciphertext, tamperedTag)
+	if ok || out != nil {
 		t.Fatalf("AEADOpen accepted tampered tag, or returned non-nil plaintext on failure: ok=%v out=%v", ok, out)
 	}
 }

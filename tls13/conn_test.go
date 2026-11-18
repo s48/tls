@@ -29,8 +29,8 @@ import (
 // certificate for "localhost" and a *tls.Config offering only what
 // this client supports (TLS_CHACHA20_POLY1305_SHA256 / x25519), plus
 // this package's own parse of the certificate (a findRoot callback
-// needs to hand a *ix509.Certificate back to chainverify).
-func newSelfSignedServer(t *testing.T) (cfg *tls.Config, leaf *ix509.Certificate) {
+// needs to hand a *ix509.CertificateT back to chainverify).
+func newSelfSignedServer(t *testing.T) (cfg *tls.Config, leaf *ix509.CertificateT) {
 	t.Helper()
 
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -79,8 +79,8 @@ func newSelfSignedServer(t *testing.T) (cfg *tls.Config, leaf *ix509.Certificate
 
 // trustingRootFinder recognizes exactly leaf as a root (it is
 // self-signed, so its Issuer equals its own Subject).
-func trustingRootFinder(leaf *ix509.Certificate) func(issuerDN []byte) (*ix509.Certificate, bool) {
-	return func(issuerDN []byte) (*ix509.Certificate, bool) {
+func trustingRootFinder(leaf *ix509.CertificateT) func(issuerDN []byte) (*ix509.CertificateT, bool) {
+	return func(issuerDN []byte) (*ix509.CertificateT, bool) {
 		if bytes.Equal(issuerDN, leaf.Subject) {
 			return leaf, true
 		}
@@ -89,7 +89,7 @@ func trustingRootFinder(leaf *ix509.Certificate) func(issuerDN []byte) (*ix509.C
 }
 
 // noRootFinder recognizes nothing.
-func noRootFinder(issuerDN []byte) (*ix509.Certificate, bool) { return nil, false }
+func noRootFinder(issuerDN []byte) (*ix509.CertificateT, bool) { return nil, false }
 
 // serverEcho runs one TLS 1.3 server connection: handshake, read one
 // message, write "echo:"+message, then close.
@@ -97,7 +97,8 @@ func serverEcho(t *testing.T, raw net.Conn, cfg *tls.Config) {
 	t.Helper()
 	sc := tls.Server(raw, cfg)
 	defer sc.Close()
-	if err := sc.Handshake(); err != nil {
+	err := sc.Handshake()
+	if err != nil {
 		t.Logf("server handshake: %v", err)
 		return
 	}
@@ -141,7 +142,7 @@ func listenAndServe(t *testing.T, cfg *tls.Config) (addr string, wg *sync.WaitGr
 // pumpClient reads from raw in chunkSize-sized pieces (0 means a
 // generous default) and feeds each piece to c, until c establishes,
 // fails, or closes, or a read fails (e.g. on timeout or EOF).
-func pumpClient(c *ourtls.ClientConn, raw net.Conn, chunkSize int) {
+func pumpClient(c *ourtls.ClientConnT, raw net.Conn, chunkSize int) {
 	pumpUntil(c, raw, chunkSize, func() bool {
 		return c.Established() || c.Failed() || c.Closed()
 	})
@@ -149,7 +150,7 @@ func pumpClient(c *ourtls.ClientConn, raw net.Conn, chunkSize int) {
 
 // pumpUntil is pumpClient's general form: it keeps reading/feeding
 // until done reports true or a read fails.
-func pumpUntil(c *ourtls.ClientConn, raw net.Conn, chunkSize int, done func() bool) {
+func pumpUntil(c *ourtls.ClientConnT, raw net.Conn, chunkSize int, done func() bool) {
 	size := chunkSize
 	if size <= 0 {
 		size = 4096
@@ -167,10 +168,10 @@ func pumpUntil(c *ourtls.ClientConn, raw net.Conn, chunkSize int, done func() bo
 	}
 }
 
-// dialClient dials addr and wraps the connection in a tls13.ClientConn
+// dialClient dials addr and wraps the connection in a tls13.ClientConnT
 // whose send callback writes to that socket and whose data callback
 // appends to received.
-func dialClient(t *testing.T, addr, host string) (c *ourtls.ClientConn, raw net.Conn, received *bytes.Buffer) {
+func dialClient(t *testing.T, addr, host string) (c *ourtls.ClientConnT, raw net.Conn, received *bytes.Buffer) {
 	t.Helper()
 	raw, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -196,7 +197,8 @@ func TestHandshakeAndEcho(t *testing.T) {
 	c, raw, received := dialClient(t, addr, "localhost")
 	c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
 
-	if err := c.Start(); err != nil {
+	err := c.Start()
+	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -208,7 +210,8 @@ func TestHandshakeAndEcho(t *testing.T) {
 		t.Fatalf("handshake did not establish")
 	}
 
-	if err := c.Write([]byte("ping")); err != nil {
+	err = c.Write([]byte("ping"))
+	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 
@@ -217,7 +220,8 @@ func TestHandshakeAndEcho(t *testing.T) {
 		t.Fatalf("failed waiting for echo: %v", c.Err())
 	}
 
-	if got := received.String(); got != "echo:ping" {
+	got := received.String()
+	if got != "echo:ping" {
 		t.Fatalf("got %q, want %q", got, "echo:ping")
 	}
 
@@ -237,7 +241,8 @@ func TestHandshakeSmallChunks(t *testing.T) {
 			c, raw, _ := dialClient(t, addr, "localhost")
 			c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
 
-			if err := c.Start(); err != nil {
+			err := c.Start()
+			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
 
@@ -278,7 +283,8 @@ func TestUntrustedRootBlocksApplicationData(t *testing.T) {
 	c, raw, _ := dialClient(t, addr, "localhost")
 	c.SetVerify(time.Now().Unix(), noRootFinder)
 
-	if err := c.Start(); err != nil {
+	err := c.Start()
+	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -288,24 +294,26 @@ func TestUntrustedRootBlocksApplicationData(t *testing.T) {
 		t.Fatalf("expected the connection to fail on an untrusted root, got established=%v closed=%v",
 			c.Established(), c.Closed())
 	}
-	if err := c.Write([]byte("should not be allowed")); err == nil {
+	err = c.Write([]byte("should not be allowed"))
+	if err == nil {
 		t.Fatalf("Write succeeded on a connection with an unverified chain")
 	}
 
 	wg.Wait()
 }
 
-// TestPinMode checks both outcomes of SetPin: a PinFunc that accepts
+// TestPinMode checks both outcomes of SetPin: a PinFuncT that accepts
 // is allowed to establish; one that rejects fails the connection.
 func TestPinMode(t *testing.T) {
 	cfg, _ := newSelfSignedServer(t)
 
-	run := func(t *testing.T, pin ourtls.PinFunc, wantEstablished bool) {
+	run := func(t *testing.T, pin ourtls.PinFuncT, wantEstablished bool) {
 		addr, wg := listenAndServe(t, cfg)
 		c, raw, _ := dialClient(t, addr, "localhost")
 		c.SetPin(pin)
 
-		if err := c.Start(); err != nil {
+		err := c.Start()
+		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 
@@ -353,7 +361,8 @@ func TestStartRefusesWithoutAuthConfigured(t *testing.T) {
 		t.Fatalf("must not send anything: %v", d)
 	}, func(d []byte) {})
 
-	if err := c.Start(); err == nil {
+	err := c.Start()
+	if err == nil {
 		t.Fatalf("expected Start to refuse with neither SetVerify nor SetPin configured")
 	}
 
@@ -363,7 +372,8 @@ func TestStartRefusesWithoutAuthConfigured(t *testing.T) {
 	c2.SetVerify(time.Now().Unix(), noRootFinder)
 	c2.SetPin(func(host string, spki [32]byte) (bool, string) { return true, "" })
 
-	if err := c2.Start(); err == nil {
+	err = c2.Start()
+	if err == nil {
 		t.Fatalf("expected Start to refuse with both SetVerify and SetPin configured")
 	}
 }

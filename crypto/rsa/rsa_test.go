@@ -153,7 +153,8 @@ func TestCrossCheckAgainstStdlib(t *testing.T) {
 
 		// stdlib should also accept our interpretation: verify that
 		// stdlib's own Verify agrees our inputs were well-formed.
-		if err := cryptorsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, digest[:], sig); err != nil {
+		err = cryptorsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, digest[:], sig)
+		if err != nil {
 			t.Errorf("bits=%d: stdlib rejected its own PKCS1v15 signature: %v", bits, err)
 		}
 	}

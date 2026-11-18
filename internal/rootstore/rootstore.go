@@ -19,17 +19,17 @@ import (
 //go:embed cacert.pem
 var cacertPEM []byte
 
-// Store is a set of trusted root certificates.
-type Store struct {
-	certs  []*x509.Certificate
+// StoreT is a set of trusted root certificates.
+type StoreT struct {
+	certs  []*x509.CertificateT
 	failed int
 }
 
-// Load parses a PEM bundle of CERTIFICATE blocks into a Store. A
+// Load parses a PEM bundle of CERTIFICATE blocks into a StoreT. A
 // block that fails to parse is skipped (and counted) rather than
 // aborting the whole store.
-func Load(pemData []byte) (*Store, error) {
-	s := &Store{}
+func Load(pemData []byte) (*StoreT, error) {
+	s := &StoreT{}
 	rest := pemData
 	for {
 		var block *pem.Block
@@ -54,14 +54,14 @@ func Load(pemData []byte) (*Store, error) {
 }
 
 // Count returns the number of roots successfully loaded.
-func (s *Store) Count() int { return len(s.certs) }
+func (s *StoreT) Count() int { return len(s.certs) }
 
 // Failed returns the number of PEM blocks that failed to parse.
-func (s *Store) Failed() int { return s.failed }
+func (s *StoreT) Failed() int { return s.failed }
 
 // Find does a linear scan for a root whose Subject equals issuerDN,
-// byte for byte. Its signature satisfies chainverify.RootFinder.
-func (s *Store) Find(issuerDN []byte) (*x509.Certificate, bool) {
+// byte for byte. Its signature satisfies chainverify.RootFinderT.
+func (s *StoreT) Find(issuerDN []byte) (*x509.CertificateT, bool) {
 	for _, c := range s.certs {
 		if bytes.Equal(c.Subject, issuerDN) {
 			return c, true
@@ -72,14 +72,14 @@ func (s *Store) Find(issuerDN []byte) (*x509.Certificate, bool) {
 
 var (
 	defaultOnce  sync.Once
-	defaultStore *Store
+	defaultStore *StoreT
 	defaultErr   error
 )
 
 // Default lazily loads and returns the store built from the embedded
 // cacert.pem. It panics if that embedded bundle fails to parse at
 // all, since that indicates a build-time problem, not a runtime one.
-func Default() *Store {
+func Default() *StoreT {
 	defaultOnce.Do(func() {
 		defaultStore, defaultErr = Load(cacertPEM)
 	})

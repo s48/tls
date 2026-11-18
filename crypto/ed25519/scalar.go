@@ -96,16 +96,16 @@ func scalarBit(s []byte, i int) int32 {
 	return int32((s[i>>3] >> uint(i&7)) & 1)
 }
 
-// slideCtx implements Monocypher's incremental sliding-window scanner
+// slideCtxT implements Monocypher's incremental sliding-window scanner
 // (Avanzi 2005), used to read off signed digits of a scalar from the top
 // bit down for the combined double-and-add ladder in checkEquation.
-type slideCtx struct {
+type slideCtxT struct {
 	nextIndex int16
 	nextDigit int8
 	nextCheck uint8
 }
 
-func slideInit(scalar []byte) slideCtx {
+func slideInit(scalar []byte) slideCtxT {
 	// scalar is guaranteed to be below L (checked by the caller, or
 	// reduced mod L already); L is under 2^253, so bits 253-255 are
 	// always zero. Bit 252 must still be checked (L is close to 2^252).
@@ -113,7 +113,7 @@ func slideInit(scalar []byte) slideCtx {
 	for 0 < i && scalarBit(scalar, i) == 0 {
 		i--
 	}
-	return slideCtx{nextCheck: uint8(i + 1), nextIndex: -1, nextDigit: -1}
+	return slideCtxT{nextCheck: uint8(i + 1), nextIndex: -1, nextDigit: -1}
 }
 
 func minInt(a, b int) int {
@@ -123,7 +123,7 @@ func minInt(a, b int) int {
 	return b
 }
 
-func slideStep(ctx *slideCtx, width, i int, scalar []byte) int {
+func slideStep(ctx *slideCtxT, width, i int, scalar []byte) int {
 	if i == int(ctx.nextCheck) {
 		if scalarBit(scalar, i) == scalarBit(scalar, i-1) {
 			ctx.nextCheck--

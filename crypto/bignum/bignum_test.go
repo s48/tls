@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func bigToInt(t *testing.T, x *big.Int) Int {
+func bigToInt(t *testing.T, x *big.Int) IntT {
 	b := x.Bytes()
 	if len(b) == 0 {
 		b = []byte{0}
@@ -18,7 +18,7 @@ func bigToInt(t *testing.T, x *big.Int) Int {
 	return v
 }
 
-func intToBig(a Int) *big.Int {
+func intToBig(a IntT) *big.Int {
 	b, err := a.Bytes((a.Bits() + 7) / 8)
 	if err != nil {
 		// Bits()==0 => 0-byte encode is fine; handle explicitly.
@@ -179,7 +179,8 @@ func TestModExpRefusesBaseAtOrAboveModulus(t *testing.T) {
 
 	for _, baseVal := range []int64{497, 498, 0xffffffff} {
 		base, _ := FromBytes(big.NewInt(baseVal).Bytes())
-		if _, err := ModExp(base, exp, m); err == nil {
+		_, err := ModExp(base, exp, m)
+		if err == nil {
 			t.Fatalf("base=%d >= modulus=497: expected error, got none", baseVal)
 		}
 	}
@@ -189,7 +190,8 @@ func TestModExpRefusesBaseAtOrAboveModulus(t *testing.T) {
 	// check -- regression guard matching the C's own documented first
 	// bug ("the first version tested base->n > m->n").
 	base, _ := FromBytes(big.NewInt(496).Bytes())
-	if _, err := ModExp(base, exp, m); err != nil {
+	_, err := ModExp(base, exp, m)
+	if err != nil {
 		t.Fatalf("base=496 < modulus=497: unexpected error: %v", err)
 	}
 }
@@ -198,7 +200,8 @@ func TestModExpRefusesEvenModulus(t *testing.T) {
 	m, _ := FromBytes(big.NewInt(498).Bytes())
 	base, _ := FromBytes(big.NewInt(3).Bytes())
 	exp, _ := FromBytes(big.NewInt(5).Bytes())
-	if _, err := ModExp(base, exp, m); err == nil {
+	_, err := ModExp(base, exp, m)
+	if err == nil {
 		t.Fatal("even modulus: expected error, got none")
 	}
 }
@@ -228,7 +231,8 @@ func TestBytesPadsAndRejectsTooShort(t *testing.T) {
 	if string(got) != string(want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
-	if _, err := a.Bytes(2); err == nil {
+	_, err = a.Bytes(2)
+	if err == nil {
 		t.Fatal("expected error padding to a length shorter than the value")
 	}
 }

@@ -32,24 +32,24 @@ const MaxBits = 4096
 // MaxLimbs is MaxBits worth of 32-bit limbs.
 const MaxLimbs = MaxBits / 32
 
-// Int is an arbitrary-precision non-negative integer, up to MaxBits bits.
+// IntT is an arbitrary-precision non-negative integer, up to MaxBits bits.
 // The zero value is the integer 0.
-type Int struct {
+type IntT struct {
 	v [MaxLimbs]uint32 // little-endian limbs
 	n int              // limbs in use
 }
 
-func (a *Int) trim() {
+func (a *IntT) trim() {
 	for 0 < a.n && a.v[a.n-1] == 0 {
 		a.n--
 	}
 }
 
 // FromBytes decodes a big-endian byte string (as it appears in DER) into
-// an Int. Leading zero bytes are dropped. It returns an error if the
+// an IntT. Leading zero bytes are dropped. It returns an error if the
 // value is wider than MaxBits.
-func FromBytes(data []byte) (Int, error) {
-	var a Int
+func FromBytes(data []byte) (IntT, error) {
+	var a IntT
 
 	// Leading zeros carry no value and would otherwise inflate the limb
 	// count -- which matters because DER integers are routinely padded
@@ -59,7 +59,7 @@ func FromBytes(data []byte) (Int, error) {
 	}
 
 	if MaxLimbs*4 < len(data) {
-		return Int{}, errors.New("bignum: value wider than MaxBits")
+		return IntT{}, errors.New("bignum: value wider than MaxBits")
 	}
 
 	for i, b := range data {
@@ -76,7 +76,7 @@ func FromBytes(data []byte) (Int, error) {
 // length bytes. It returns an error if the value does not fit, which for
 // a signature check means the result is not a valid encoded message and
 // the caller must reject it rather than truncate it.
-func (a Int) Bytes(length int) ([]byte, error) {
+func (a IntT) Bytes(length int) ([]byte, error) {
 	need := (a.Bits() + 7) / 8
 	if length < need {
 		return nil, errors.New("bignum: value does not fit in requested length")
@@ -91,7 +91,7 @@ func (a Int) Bytes(length int) ([]byte, error) {
 }
 
 // Bits returns the number of significant bits in a.
-func (a Int) Bits() int {
+func (a IntT) Bits() int {
 	if a.n == 0 {
 		return 0
 	}
@@ -105,7 +105,7 @@ func (a Int) Bits() int {
 }
 
 // Cmp returns -1, 0 or 1 as a is less than, equal to, or greater than b.
-func (a Int) Cmp(b Int) int {
+func (a IntT) Cmp(b IntT) int {
 	n := a.n
 	if n < b.n {
 		n = b.n
@@ -130,8 +130,8 @@ func (a Int) Cmp(b Int) int {
 
 // -- primitives on raw limb slices ----------------------------------
 //
-// These work on plain []uint32 rather than Int because the Montgomery
-// inner loop needs an n+2-limb accumulator that is not a valid Int.
+// These work on plain []uint32 rather than IntT because the Montgomery
+// inner loop needs an n+2-limb accumulator that is not a valid IntT.
 
 // limbsSub computes r -= m in place, assuming r >= m, over the low n
 // limbs of each slice. It returns the final borrow, which the caller uses
@@ -243,17 +243,17 @@ func montMul(out, a, b, m []uint32, n int, n0inv uint32) {
 // convenience check: for an RSA signature, s >= n is invalid, and
 // reducing it instead of refusing would accept something the standard
 // rejects.
-func ModExp(base, exp, m Int) (Int, error) {
+func ModExp(base, exp, m IntT) (IntT, error) {
 	n := m.n
 
 	if n == 0 {
-		return Int{}, errors.New("bignum: zero modulus")
+		return IntT{}, errors.New("bignum: zero modulus")
 	}
 	if m.v[0]&1 == 0 {
-		return Int{}, errors.New("bignum: modulus must be odd")
+		return IntT{}, errors.New("bignum: modulus must be odd")
 	}
 	if MaxLimbs < n {
-		return Int{}, errors.New("bignum: modulus wider than MaxBits")
+		return IntT{}, errors.New("bignum: modulus wider than MaxBits")
 	}
 
 	n0inv := montN0Inv(m.v[0])
@@ -325,7 +325,7 @@ func ModExp(base, exp, m Int) (Int, error) {
 	// through any base occupying the same number of limbs as the
 	// modulus even when numerically larger.
 	if 0 <= base.Cmp(m) {
-		return Int{}, errors.New("bignum: base >= modulus")
+		return IntT{}, errors.New("bignum: base >= modulus")
 	}
 	var b [MaxLimbs]uint32
 	copy(b[:base.n], base.v[:base.n])
@@ -357,7 +357,7 @@ func ModExp(base, exp, m Int) (Int, error) {
 		montMul(r[:], r[:], one[:], m.v[:], n, n0inv)
 	}
 
-	var out Int
+	var out IntT
 	copy(out.v[:n], r[:n])
 	out.n = n
 	out.trim()

@@ -11,17 +11,17 @@ const (
 	maxCert   = 12288
 )
 
-// buffer is a bounded, append-only byte accumulator with a fixed
+// bufferT is a bounded, append-only byte accumulator with a fixed
 // capacity and no backing-array growth -- matching the C's
 // no-allocation embedded discipline as a hard structural bound. It is
 // used for record-body and handshake-message (including Certificate)
 // reassembly across possibly-many Feed calls.
 //
 // Every place in this package that needs one of these buffers holds
-// it as a `buffer`, never as the concrete type below, so a different
+// it as a `bufferT`, never as the concrete type below, so a different
 // implementation (e.g. one backed by a growable slice) could be
 // substituted later without touching the handshake/record logic.
-type buffer interface {
+type bufferT interface {
 	Reset()
 	Write(p []byte) (n int, err error)
 	Bytes() []byte
@@ -31,24 +31,24 @@ type buffer interface {
 
 var errBufferFull = errors.New("tls13: buffer full")
 
-// fixedBuf is the only implementation of buffer: a view over a
-// fixed-size array supplied by its owner. ClientConn/ServerConn each
+// fixedBufT is the only implementation of bufferT: a view over a
+// fixed-size array supplied by its owner. ClientConnT/ServerConnT each
 // embed one backing array per buffer they need (record body,
-// handshake-message body; ClientConn alone also needs a certificate
-// body) and wrap each in a fixedBuf once at construction -- the array
+// handshake-message body; ClientConnT alone also needs a certificate
+// body) and wrap each in a fixedBufT once at construction -- the array
 // itself never moves or grows for the connection's lifetime.
-type fixedBuf struct {
+type fixedBufT struct {
 	data []byte // fixed length for the life of this buffer
 	n    int
 }
 
-func newFixedBuf(backing []byte) *fixedBuf {
-	return &fixedBuf{data: backing}
+func newFixedBuf(backing []byte) *fixedBufT {
+	return &fixedBufT{data: backing}
 }
 
-func (b *fixedBuf) Reset() { b.n = 0 }
+func (b *fixedBufT) Reset() { b.n = 0 }
 
-func (b *fixedBuf) Write(p []byte) (int, error) {
+func (b *fixedBufT) Write(p []byte) (int, error) {
 	if len(b.data) < b.n+len(p) {
 		return 0, errBufferFull
 	}
@@ -57,6 +57,6 @@ func (b *fixedBuf) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (b *fixedBuf) Bytes() []byte { return b.data[:b.n] }
-func (b *fixedBuf) Len() int      { return b.n }
-func (b *fixedBuf) Cap() int      { return len(b.data) }
+func (b *fixedBufT) Bytes() []byte { return b.data[:b.n] }
+func (b *fixedBufT) Len() int      { return b.n }
+func (b *fixedBufT) Cap() int      { return len(b.data) }

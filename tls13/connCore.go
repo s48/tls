@@ -1,6 +1,6 @@
 // This file holds everything that is genuinely identical between a
-// client connection (ClientConn, conn.go) and a server connection
-// (ServerConn, serverconn.go): the record layer, handshake-message
+// client connection (ClientConnT, conn.go) and a server connection
+// (ServerConnT, serverconn.go): the record layer, handshake-message
 // reassembly, and the handful of public methods (Write, Close,
 // Progress's counters) whose logic never actually depended on which
 // side of the handshake they were running.
@@ -10,17 +10,17 @@
 // does, and the two sides have different state spaces entirely), and
 // the handshake-message DISPATCH (what a fully-reassembled message
 // actually causes to happen) -- both inherently role-specific, and
-// kept on ClientConn/ServerConn themselves.
+// kept on ClientConnT/ServerConnT themselves.
 //
-// connCore is embedded in both ClientConn and ServerConn, not the
+// connCoreT is embedded in both ClientConnT and ServerConnT, not the
 // other way around, and it never holds a reference back to whichever
 // one embeds it. The two bits of genuinely role-specific behavior the
 // shared reassembly loop still needs -- which buffer an incoming
 // handshake message of a given type reassembles into, and what to do
 // with one once it is complete -- are passed in as plain function
-// values on each call to feed, by ClientConn.Feed/ServerConn.Feed,
-// rather than stored on connCore itself. That keeps the dependency
-// pointing one way only: ClientConn/ServerConn use connCore, connCore
+// values on each call to feed, by ClientConnT.Feed/ServerConnT.Feed,
+// rather than stored on connCoreT itself. That keeps the dependency
+// pointing one way only: ClientConnT/ServerConnT use connCoreT, connCoreT
 // never calls back into them.
 package tls13
 
@@ -32,49 +32,49 @@ import (
 )
 
 // hsBufferFor picks which buffer an incoming handshake message of
-// hsType reassembles into. Only ClientConn's answer varies (a
+// hsType reassembles into. Only ClientConnT's answer varies (a
 // Certificate message goes into its own larger buffer, since a real
 // chain routinely exceeds the size worth giving every other message);
-// ServerConn always answers its one handshake buffer, since it never
+// ServerConnT always answers its one handshake buffer, since it never
 // receives a certificate chain.
-type hsBufferFunc func(hsType byte) buffer
+type hsBufferFuncT func(hsType byte) bufferT
 
-// dispatchHSFunc handles one fully- (or, for an oversized skipped
+// dispatchHSFuncT handles one fully- (or, for an oversized skipped
 // message, never-) reassembled handshake message.
-type dispatchHSFunc func(hsType byte, body []byte, complete bool)
+type dispatchHSFuncT func(hsType byte, body []byte, complete bool)
 
-// phase is the coarse lifecycle connCore itself needs to decide
+// phaseT is the coarse lifecycle connCoreT itself needs to decide
 // whether to keep processing: still handshaking, established, closed,
 // or failed. The finer-grained "which message is expected next" state
-// is role-specific (connState, serverState) and lives on
-// ClientConn/ServerConn, which keep it in step with phase at the few
+// is role-specific (connStateT, serverStateT) and lives on
+// ClientConnT/ServerConnT, which keep it in step with phaseT at the few
 // points where it changes.
-type phase uint8
+type phaseT uint8
 
 const (
-	phaseHandshaking phase = iota
+	phaseHandshaking phaseT = iota
 	phaseEstablished
 	phaseClosed
 	phaseFailed
 )
 
-// connCore holds the state and logic that is identical regardless of
+// connCoreT holds the state and logic that is identical regardless of
 // which side of the handshake is running: record protection in both
 // directions, the running transcript hash, record and handshake
 // reassembly, and the three public methods (Write, Close, and
 // Progress's counters) whose bodies never actually touched
 // role-specific state.
-type connCore struct {
-	send SendFunc
-	data DataFunc
+type connCoreT struct {
+	send SendFuncT
+	data DataFuncT
 
 	err error
-	ph  phase
+	ph  phaseT
 
 	// peerAuthOk reports whether the peer has been authenticated -- a
-	// verified certificate chain or pin for a ClientConn, a verified
+	// verified certificate chain or pin for a ClientConnT, a verified
 	// Finished (today; a verified client certificate too, once mTLS
-	// exists) for a ServerConn. Write and inbound application-data
+	// exists) for a ServerConnT. Write and inbound application-data
 	// delivery both gate on Established() AND this, as two explicit
 	// conditions, never collapsed into one, so that deferring
 	// authentication can never quietly become skipping it.
@@ -88,8 +88,8 @@ type connCore struct {
 	// including itself, and by the time a message has been
 	// reassembled it is already in the running hash -- so this has
 	// to be snapshotted before, not reconstructed after the fact.
-	transcript sha256.Digest
-	thPreMsg   sha256.Digest
+	transcript sha256.DigestT
+	thPreMsg   sha256.DigestT
 
 	// -- schedule --
 	handshakeSecret, masterSecret  [32]byte
@@ -107,7 +107,7 @@ type connCore struct {
 	recHeaderLen int
 	recWant      int
 	recBodyArr   [maxRecord]byte
-	recBody      buffer
+	recBody      bufferT
 
 	nRecords   uint32
 	nHSMsgs    uint32
@@ -115,7 +115,7 @@ type connCore struct {
 
 	// -- handshake message reassembly --
 	hsBodyArr   [maxHSMsg]byte
-	hsBody      buffer
+	hsBody      bufferT
 	hsHeader    [4]byte
 	hsHeaderLen int
 	hsInBody    bool
@@ -123,22 +123,22 @@ type connCore struct {
 	hsNeed      int
 	hsAccum     int
 	hsSkipping  bool
-	hsDst       buffer // hsBody, or (ClientConn only) certBody
+	hsDst       bufferT // hsBody, or (ClientConnT only) certBody
 }
 
-func (core *connCore) Failed() bool      { return core.ph == phaseFailed }
-func (core *connCore) Closed() bool      { return core.ph == phaseClosed }
-func (core *connCore) Established() bool { return core.ph == phaseEstablished }
+func (core *connCoreT) Failed() bool      { return core.ph == phaseFailed }
+func (core *connCoreT) Closed() bool      { return core.ph == phaseClosed }
+func (core *connCoreT) Established() bool { return core.ph == phaseEstablished }
 
 // Err is nil unless something went wrong.
-func (core *connCore) Err() error {
+func (core *connCoreT) Err() error {
 	if core.ph != phaseFailed {
 		return nil
 	}
 	return core.err
 }
 
-func (core *connCore) fail(why string) {
+func (core *connCoreT) fail(why string) {
 	if core.ph == phaseFailed {
 		return
 	}
@@ -146,8 +146,8 @@ func (core *connCore) fail(why string) {
 	core.err = errors.New(why)
 }
 
-func (core *connCore) markClosed()      { core.ph = phaseClosed }
-func (core *connCore) markEstablished() { core.ph = phaseEstablished }
+func (core *connCoreT) markClosed()      { core.ph = phaseClosed }
+func (core *connCoreT) markEstablished() { core.ph = phaseEstablished }
 
 // Write sends application data. It fails before the handshake
 // completes.
@@ -157,7 +157,7 @@ func (core *connCore) markEstablished() { core.ph = phaseEstablished }
 // so that deferring authentication (chain/pin verification on the
 // client side; a future client certificate on the server side) can
 // never quietly become skipping it.
-func (core *connCore) Write(data []byte) error {
+func (core *connCoreT) Write(data []byte) error {
 	if !core.Established() || !core.peerAuthOk {
 		return errors.New("tls13: connection is not established")
 	}
@@ -177,7 +177,7 @@ func (core *connCore) Write(data []byte) error {
 
 // Close sends close_notify. The underlying transport may be closed
 // immediately after; waiting for the peer's reply buys nothing here.
-func (core *connCore) Close() {
+func (core *connCoreT) Close() {
 	if core.Established() {
 		core.sendAlert(1, 0) // warning, close_notify
 	}
@@ -185,17 +185,17 @@ func (core *connCore) Close() {
 }
 
 // progress reports the counters behind Progress; the state byte
-// itself is role-specific (ClientConn and ServerConn each have their
+// itself is role-specific (ClientConnT and ServerConnT each have their
 // own notion of which handshake message is expected next) and is
 // appended by their own Progress methods.
-func (core *connCore) progress() (records, msgs uint32, lastType byte) {
+func (core *connCoreT) progress() (records, msgs uint32, lastType byte) {
 	return core.nRecords, core.nHSMsgs, core.lastHSType
 }
 
 // sendRecord emits one record, encrypting it when transmit keys are
 // active. Ported from tls.c's send_record. Role-agnostic: a
-// ClientConn and a ServerConn call this identically.
-func (core *connCore) sendRecord(recType byte, body []byte) {
+// ClientConnT and a ServerConnT call this identically.
+func (core *connCoreT) sendRecord(recType byte, body []byte) {
 	if core.Failed() {
 		return
 	}
@@ -219,7 +219,7 @@ func (core *connCore) sendRecord(recType byte, body []byte) {
 	core.send(out)
 }
 
-func (core *connCore) sendAlert(level, desc byte) {
+func (core *connCoreT) sendAlert(level, desc byte) {
 	core.sendRecord(recAlert, []byte{level, desc})
 }
 
@@ -229,7 +229,7 @@ func (core *connCore) sendAlert(level, desc byte) {
 //
 // The transcript covers handshake MESSAGES, not records: headers in,
 // record framing out.
-func (core *connCore) sendHandshake(hsType byte, body []byte) {
+func (core *connCoreT) sendHandshake(hsType byte, body []byte) {
 	if maxHSMsg < len(body) {
 		core.fail("tls13: handshake message too large")
 		return
@@ -252,8 +252,8 @@ func (core *connCore) sendHandshake(hsType byte, body []byte) {
 // machine over 5-byte record headers plus bodies, since records may
 // arrive split across many calls. hsBufferFor and dispatchHS supply
 // the role-specific handling a reassembled handshake message needs;
-// see ClientConn.Feed/ServerConn.Feed, the only callers.
-func (core *connCore) feed(data []byte, hsBufferFor hsBufferFunc, dispatchHS dispatchHSFunc) {
+// see ClientConnT.Feed/ServerConnT.Feed, the only callers.
+func (core *connCoreT) feed(data []byte, hsBufferFor hsBufferFuncT, dispatchHS dispatchHSFuncT) {
 	for 0 < len(data) && !core.Failed() && !core.Closed() {
 
 		if core.recWant == 0 {
@@ -313,7 +313,7 @@ func (core *connCore) feed(data []byte, hsBufferFor hsBufferFunc, dispatchHS dis
 
 // processRecord handles one fully-reassembled record. Ported from
 // tls.c's process_record.
-func (core *connCore) processRecord(recType byte, body []byte, hsBufferFor hsBufferFunc, dispatchHS dispatchHSFunc) {
+func (core *connCoreT) processRecord(recType byte, body []byte, hsBufferFor hsBufferFuncT, dispatchHS dispatchHSFuncT) {
 
 	if core.rxEncrypted && recType == recApplicationData {
 		core.nRecords++
@@ -385,7 +385,7 @@ func (core *connCore) processRecord(recType byte, body []byte, hsBufferFor hsBuf
 // because a certificate chain is routinely larger than any buffer
 // worth spending here, and it still has to reach the transcript byte
 // for byte. Ported from tls.c's feed_handshake.
-func (core *connCore) feedHandshake(p []byte, hsBufferFor hsBufferFunc, dispatchHS dispatchHSFunc) {
+func (core *connCoreT) feedHandshake(p []byte, hsBufferFor hsBufferFuncT, dispatchHS dispatchHSFuncT) {
 	for 0 < len(p) && !core.Failed() {
 
 		if !core.hsInBody {
@@ -437,7 +437,8 @@ func (core *connCore) feedHandshake(p []byte, hsBufferFor hsBufferFunc, dispatch
 		core.transcript.Write(p[:take])
 
 		if !core.hsSkipping {
-			if _, err := core.hsDst.Write(p[:take]); err != nil {
+			_, err := core.hsDst.Write(p[:take])
+			if err != nil {
 				core.fail("tls13: handshake message too large")
 				return
 			}

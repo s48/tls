@@ -99,7 +99,8 @@ func TestCrossCheckAgainstStdlib(t *testing.T) {
 			t.Fatal(err)
 		}
 		msg := make([]byte, i*7)
-		if _, err := rand.Read(msg); err != nil {
+		_, err = rand.Read(msg)
+		if err != nil {
 			t.Fatal(err)
 		}
 		sig := ed25519.Sign(priv, msg)

@@ -30,7 +30,7 @@ func TestParseTLVs(t *testing.T) {
 	}
 }
 
-func tagsOf(tlvs []TLV) []byte {
+func tagsOf(tlvs []TLVT) []byte {
 	out := make([]byte, len(tlvs))
 	for i, t := range tlvs {
 		out[i] = t.Tag
@@ -52,7 +52,8 @@ func TestParseTLVsMalformedElement(t *testing.T) {
 	// A well-formed INTEGER followed by a truncated header (a lone
 	// tag byte with nothing after it).
 	body := []byte{0x02, 0x01, 0x05, 0x04}
-	if _, err := ParseTLVs(body); err == nil {
+	_, err := ParseTLVs(body)
+	if err == nil {
 		t.Fatal("ParseTLVs accepted a body ending in a truncated element")
 	}
 }
@@ -64,7 +65,8 @@ func TestParseTLVsTrailingGarbageIsMalformed(t *testing.T) {
 	// used to check separately with Done; here it's just another
 	// way for an element to fail to parse.
 	body := []byte{0x02, 0x01, 0x05, 0x04, 0x05, 'a', 'b'}
-	if _, err := ParseTLVs(body); err == nil {
+	_, err := ParseTLVs(body)
+	if err == nil {
 		t.Fatal("ParseTLVs accepted a body with a malformed trailing element")
 	}
 }
@@ -86,24 +88,28 @@ func TestParseTLVsWithExpectedTags(t *testing.T) {
 		t.Errorf("tlvs[0].Body = %x, want 05", tlvs[0].Body)
 	}
 
-	if _, err := ParseTLVs(body, TagOctetString, TagInteger); err == nil {
+	_, err = ParseTLVs(body, TagOctetString, TagInteger)
+	if err == nil {
 		t.Error("ParseTLVs accepted out-of-order expected tags")
 	}
-	if _, err := ParseTLVs(body, TagInteger); err == nil {
+	_, err = ParseTLVs(body, TagInteger)
+	if err == nil {
 		t.Error("ParseTLVs accepted a short expected-tag list")
 	}
-	if _, err := ParseTLVs(body, TagInteger, TagOctetString, TagBoolean); err == nil {
+	_, err = ParseTLVs(body, TagInteger, TagOctetString, TagBoolean)
+	if err == nil {
 		t.Error("ParseTLVs accepted a long expected-tag list")
 	}
 
 	// No tags given at all: the old, unchecked form still works.
-	if _, err := ParseTLVs(body); err != nil {
+	_, err = ParseTLVs(body)
+	if err != nil {
 		t.Errorf("ParseTLVs with no expected tags: unexpected error: %v", err)
 	}
 }
 
 func TestTags(t *testing.T) {
-	tlvs := []TLV{{Tag: TagInteger}, {Tag: TagOID}}
+	tlvs := []TLVT{{Tag: TagInteger}, {Tag: TagOID}}
 	if !Tags(tlvs, TagInteger, TagOID) {
 		t.Error("Tags should match an exact, in-order tag list")
 	}
@@ -121,33 +127,33 @@ func TestTags(t *testing.T) {
 	}
 
 	// Testing repetitions.
-	tlvs = []TLV{{Tag: TagInteger}}
+	tlvs = []TLVT{{Tag: TagInteger}}
 	if !Tags(tlvs, TagInteger, TagOID, TagRepeat) {
 		t.Error("Tags should match no repetitions")
 	}
-	tlvs = []TLV{{Tag: TagInteger}, {Tag: TagOID}}
+	tlvs = []TLVT{{Tag: TagInteger}, {Tag: TagOID}}
 	if !Tags(tlvs, TagInteger, TagOID, TagRepeat) {
 		t.Error("Tags should match one repetition")
 	}
-	tlvs = []TLV{{Tag: TagInteger}, {Tag: TagOID}, {Tag: TagOID}}
+	tlvs = []TLVT{{Tag: TagInteger}, {Tag: TagOID}, {Tag: TagOID}}
 	if !Tags(tlvs, TagInteger, TagOID, TagRepeat) {
 		t.Error("Tags should match two repetitions")
 	}
-	tlvs = []TLV{{Tag: TagInteger}, {Tag: TagOID}, {Tag: TagInteger}}
+	tlvs = []TLVT{{Tag: TagInteger}, {Tag: TagOID}, {Tag: TagInteger}}
 	if Tags(tlvs, TagInteger, TagOID, TagRepeat) {
 		t.Error("Tags should no match mixed repetitions")
 	}
 
 	// Testing stop.
-	tlvs = []TLV{{Tag: TagInteger}}
+	tlvs = []TLVT{{Tag: TagInteger}}
 	if !Tags(tlvs, TagInteger, TagStop) {
 		t.Error("Tags should match no extras")
 	}
-	tlvs = []TLV{{Tag: TagInteger}, {Tag: TagOID}}
+	tlvs = []TLVT{{Tag: TagInteger}, {Tag: TagOID}}
 	if !Tags(tlvs, TagInteger, TagStop) {
 		t.Error("Tags should match one extra")
 	}
-	tlvs = []TLV{{Tag: TagInteger}}
+	tlvs = []TLVT{{Tag: TagInteger}}
 	if Tags(tlvs, TagInteger, TagOID, TagStop) {
 		t.Error("Tags should not match short TLVs")
 	}

@@ -5,18 +5,18 @@ package ecdsa
 // operation; Jacobian costs a few multiplications instead and pays for
 // exactly one inverse, at the end (see Verify in ecdsa.go).
 
-type point struct {
+type pointT struct {
 	x, y, z []uint32
 }
 
-func pointZero(nl int) point {
-	return point{x: zeroLimbs(nl), y: zeroLimbs(nl), z: zeroLimbs(nl)}
+func pointZero(nl int) pointT {
+	return pointT{x: zeroLimbs(nl), y: zeroLimbs(nl), z: zeroLimbs(nl)}
 }
 
-func pointIsZero(a point) bool { return isZeroN(a.z) }
+func pointIsZero(a pointT) bool { return isZeroN(a.z) }
 
 // ptDbl doubles a, "dbl-2001-b". Uses a = -3, which both NIST curves have.
-func ptDbl(cv *curveParams, a point) point {
+func ptDbl(cv *curveParamsT, a pointT) pointT {
 	if pointIsZero(a) {
 		return pointZero(cv.nl)
 	}
@@ -51,13 +51,13 @@ func ptDbl(cv *curveParams, a point) point {
 	g2 = modAdd(g2, g2, p) // 8*gamma^2
 	yOut := modSub(t2, g2, p)
 
-	return point{x: xOut, y: yOut, z: zOut}
+	return pointT{x: xOut, y: yOut, z: zOut}
 }
 
 // ptAdd adds a and b, "add-2007-bl". The zero and equal-point cases are
 // handled by explicit branches rather than by being complete: these are
 // public points, so branching on them leaks nothing.
-func ptAdd(cv *curveParams, a, b point) point {
+func ptAdd(cv *curveParamsT, a, b pointT) pointT {
 	if pointIsZero(a) {
 		return b
 	}
@@ -110,14 +110,14 @@ func ptAdd(cv *curveParams, a, b point) point {
 	z3 = modSub(z3, z2z2, p)
 	zOut := feMul(cv, z3, h)
 
-	return point{x: t, y: yOut, z: zOut}
+	return pointT{x: t, y: yOut, z: zOut}
 }
 
 // shamir computes u1*G + u2*Q by Shamir's trick: one pass over the bits,
 // doubling once and adding at most once per bit, rather than two independent
 // scalar multiplications.
-func shamir(cv *curveParams, u1 []uint32, g point, u2 []uint32, q point) point {
-	tbl := [4]point{pointZero(cv.nl), g, q, ptAdd(cv, g, q)}
+func shamir(cv *curveParamsT, u1 []uint32, g pointT, u2 []uint32, q pointT) pointT {
+	tbl := [4]pointT{pointZero(cv.nl), g, q, ptAdd(cv, g, q)}
 
 	r := pointZero(cv.nl)
 	for bit := 32*cv.nl - 1; 0 <= bit; bit-- {

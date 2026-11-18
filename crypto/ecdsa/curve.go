@@ -51,24 +51,24 @@ var p384GY = []uint32{
 	0x9292DC29, 0x5D9E98BF, 0x96262C6F, 0x3617DE4A,
 }
 
-// Curve identifies a supported NIST curve.
-type Curve int
+// CurveT identifies a supported NIST curve.
+type CurveT int
 
 const (
-	P256 Curve = iota
+	P256 CurveT = iota
 	P384
 )
 
-type curveParams struct {
+type curveParamsT struct {
 	nl, bytes       int
 	p, n, b, gx, gy []uint32
-	one, three      []uint32 // identity and the constant 3, in the field
-	montN           *montCtx // Montgomery context mod n (scalars only;
+	one, three      []uint32  // identity and the constant 3, in the field
+	montN           *montCtxT // Montgomery context mod n (scalars only;
 	// the field mod p uses Solinas reduction instead -- see field.go)
 }
 
-func buildCurve(nl, bytes int, p, n, b, gx, gy []uint32) *curveParams {
-	return &curveParams{
+func buildCurve(nl, bytes int, p, n, b, gx, gy []uint32) *curveParamsT {
+	return &curveParamsT{
 		nl: nl, bytes: bytes,
 		p: p, n: n, b: b, gx: gx, gy: gy,
 		one:   oneLimbs(nl),
@@ -86,7 +86,7 @@ func threeLimbs(nl int) []uint32 {
 var curveP256 = buildCurve(8, 32, p256P, p256N, p256B, p256GX, p256GY)
 var curveP384 = buildCurve(12, 48, p384P, p384N, p384B, p384GX, p384GY)
 
-func curveFor(id Curve) *curveParams {
+func curveFor(id CurveT) *curveParamsT {
 	switch id {
 	case P256:
 		return curveP256
@@ -99,7 +99,7 @@ func curveFor(id Curve) *curveParams {
 
 // PointLen returns the length in bytes of an uncompressed point for curve,
 // including the leading 0x04.
-func PointLen(curve Curve) int {
+func PointLen(curve CurveT) int {
 	if curve == P384 {
 		return 97
 	}

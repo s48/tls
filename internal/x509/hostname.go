@@ -93,7 +93,7 @@ func nameMatches(pat []byte, host string) bool {
 // MatchesHost does RFC 6125 hostname matching against the
 // subjectAltName dNSName entries only. A certificate with no SAN
 // matches nothing, whatever its Common Name says.
-func (c *Certificate) MatchesHost(host string) bool {
+func (c *CertificateT) MatchesHost(host string) bool {
 	if !c.HasSAN || host == "" {
 		return false
 	}

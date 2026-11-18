@@ -10,9 +10,9 @@ import (
 	"tls13/internal/x509"
 )
 
-// Identity is a self-signed certificate and the private key behind
+// IdentityT is a self-signed certificate and the private key behind
 // it.
-type Identity struct {
+type IdentityT struct {
 	CertDER []byte
 	Seed    [32]byte
 	Pub     [32]byte
@@ -31,15 +31,17 @@ const (
 // -- the Ed25519 seed and the certificate's serial number -- comes
 // from crypto/rand, the one sanctioned use of crypto/* in production
 // code in this repo (randomness, not an algorithm).
-func Generate(host string, now int64) (*Identity, error) {
+func Generate(host string, now int64) (*IdentityT, error) {
 	var seed [32]byte
-	if _, err := rand.Read(seed[:]); err != nil {
+	_, err := rand.Read(seed[:])
+	if err != nil {
 		return nil, err
 	}
 	pub := ed25519.PublicKey(seed)
 
 	serial := make([]byte, 8)
-	if _, err := rand.Read(serial); err != nil {
+	_, err = rand.Read(serial)
+	if err != nil {
 		return nil, err
 	}
 
@@ -48,5 +50,5 @@ func Generate(host string, now int64) (*Identity, error) {
 		return nil, err
 	}
 
-	return &Identity{CertDER: certDER, Seed: seed, Pub: pub}, nil
+	return &IdentityT{CertDER: certDER, Seed: seed, Pub: pub}, nil
 }

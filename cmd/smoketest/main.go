@@ -20,7 +20,8 @@ import (
 const addr = "localhost:8543"
 
 func main() {
-	if err := run(); err != nil {
+	err := run()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "smoketest:", err)
 		os.Exit(1)
 	}
@@ -37,10 +38,12 @@ func run() error {
 	serverBin := tmp + "/tlsserver"
 	clientBin := tmp + "/tlsclient"
 
-	if out, err := exec.Command("go", "build", "-o", serverBin, "./cmd/tlsserver").CombinedOutput(); err != nil {
+	out, err := exec.Command("go", "build", "-o", serverBin, "./cmd/tlsserver").CombinedOutput()
+	if err != nil {
 		return fmt.Errorf("build tlsserver: %w\n%s", err, out)
 	}
-	if out, err := exec.Command("go", "build", "-o", clientBin, "./cmd/tlsclient").CombinedOutput(); err != nil {
+	out, err = exec.Command("go", "build", "-o", clientBin, "./cmd/tlsclient").CombinedOutput()
+	if err != nil {
 		return fmt.Errorf("build tlsclient: %w\n%s", err, out)
 	}
 
@@ -50,7 +53,8 @@ func run() error {
 		return err
 	}
 	server.Stderr = os.Stderr
-	if err := server.Start(); err != nil {
+	err = server.Start()
+	if err != nil {
 		return fmt.Errorf("start tlsserver: %w", err)
 	}
 	defer func() {
@@ -70,7 +74,8 @@ func run() error {
 	client := exec.Command(clientBin, "-pin", fp, "localhost", "8543", "/")
 	client.Stdout = io.MultiWriter(os.Stdout, &clientOut)
 	client.Stderr = os.Stderr
-	if err := client.Run(); err != nil {
+	err = client.Run()
+	if err != nil {
 		return fmt.Errorf("run tlsclient: %w", err)
 	}
 
@@ -88,11 +93,13 @@ var fingerprintLine = regexp.MustCompile(`clients\): ([0-9a-f]{64})`)
 func readFingerprint(r io.Reader) (string, error) {
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
-		if m := fingerprintLine.FindStringSubmatch(sc.Text()); m != nil {
+		m := fingerprintLine.FindStringSubmatch(sc.Text())
+		if m != nil {
 			return m[1], nil
 		}
 	}
-	if err := sc.Err(); err != nil {
+	err := sc.Err()
+	if err != nil {
 		return "", err
 	}
 	return "", fmt.Errorf("server exited before printing a fingerprint")

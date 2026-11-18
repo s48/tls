@@ -185,9 +185,9 @@ func Skip(in *[]byte) bool {
 // Done is true when nothing is left.
 func Done(v []byte) bool { return len(v) == 0 }
 
-// TLV is one parsed DER element: Whole is the entire element as
+// TLVT is one parsed DER element: Whole is the entire element as
 // encoded (tag, length, and contents); Body is the contents alone.
-type TLV struct {
+type TLVT struct {
 	Tag   byte
 	Body  []byte
 	Whole []byte
@@ -213,15 +213,15 @@ type TLV struct {
 // and a direct index, instead of a chain of Expect calls each
 // carrying its own save-and-restore for a field that might be
 // missing.
-func ParseTLVs(body []byte, tags ...byte) ([]TLV, error) {
-	var out []TLV
+func ParseTLVs(body []byte, tags ...byte) ([]TLVT, error) {
+	var out []TLVT
 	rest := body
 	for !Done(rest) {
 		tag, hdr, length, ok := readHeader(rest)
 		if !ok {
 			return nil, errors.New("der: malformed element")
 		}
-		out = append(out, TLV{
+		out = append(out, TLVT{
 			Tag:   tag,
 			Body:  rest[hdr : hdr+length],
 			Whole: rest[:hdr+length],
@@ -238,7 +238,7 @@ func ParseTLVs(body []byte, tags ...byte) ([]TLV, error) {
 // Most callers get this check for free from ParseTLVs; Tags itself
 // is for the rest -- a sub-slice of an already-parsed result, as
 // tbsCertificate's six required fields are checked here.
-func Tags(tlvs []TLV, tags ...byte) bool {
+func Tags(tlvs []TLVT, tags ...byte) bool {
 	tagsLen := len(tags)
 	if tagsLen == 0 {
 		return len(tlvs) == 0

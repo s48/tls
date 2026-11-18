@@ -83,7 +83,8 @@ func TestServerAgainstStdlibClient(t *testing.T) {
 			cs.CipherSuite, tls.TLS_CHACHA20_POLY1305_SHA256)
 	}
 
-	if _, err := conn.Write([]byte("ping")); err != nil {
+	_, err = conn.Write([]byte("ping"))
+	if err != nil {
 		t.Fatalf("client write: %v", err)
 	}
 
@@ -93,7 +94,8 @@ func TestServerAgainstStdlibClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("client read: %v", err)
 	}
-	if got := string(buf[:n]); got != "echo:ping" {
+	got := string(buf[:n])
+	if got != "echo:ping" {
 		t.Fatalf("got %q, want %q", got, "echo:ping")
 	}
 
@@ -143,8 +145,8 @@ func TestServerAgainstStdlibClientMTLS(t *testing.T) {
 			return
 		}
 		defer raw.Close()
-		serveEchoOnce(t, raw, [][]byte{id.CertDER}, id.Seed, 0, func(s *ourtls.ServerConn) {
-			s.SetClientVerify(time.Now().Unix(), func(issuerDN []byte) (*ix509.Certificate, bool) {
+		serveEchoOnce(t, raw, [][]byte{id.CertDER}, id.Seed, 0, func(s *ourtls.ServerConnT) {
+			s.SetClientVerify(time.Now().Unix(), func(issuerDN []byte) (*ix509.CertificateT, bool) {
 				if bytes.Equal(issuerDN, clientLeaf.Issuer) {
 					return clientLeaf, true
 				}
@@ -170,7 +172,8 @@ func TestServerAgainstStdlibClientMTLS(t *testing.T) {
 	}
 	defer conn.Close()
 
-	if _, err := conn.Write([]byte("ping")); err != nil {
+	_, err = conn.Write([]byte("ping"))
+	if err != nil {
 		t.Fatalf("client write: %v", err)
 	}
 
@@ -180,7 +183,8 @@ func TestServerAgainstStdlibClientMTLS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("client read: %v", err)
 	}
-	if got := string(buf[:n]); got != "echo:ping" {
+	got := string(buf[:n])
+	if got != "echo:ping" {
 		t.Fatalf("got %q, want %q", got, "echo:ping")
 	}
 

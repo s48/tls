@@ -13,7 +13,7 @@
 // -- everything is a view --
 //
 // Every []byte field below is a slice into the caller's certificate
-// buffer. Nothing is copied and nothing is owned, so a *Certificate is
+// buffer. Nothing is copied and nothing is owned, so a *CertificateT is
 // only valid for as long as the bytes it was parsed from.
 //
 // -- what is deliberately not supported --
@@ -34,22 +34,22 @@ import (
 // X.509 key usage bit, matching zeitlos's X509_KU_KEY_CERT_SIGN.
 const KeyUsageKeyCertSign = 0x0020
 
-// KeyAlg identifies a SubjectPublicKeyInfo's key algorithm.
-type KeyAlg int
+// KeyAlgT identifies a SubjectPublicKeyInfo's key algorithm.
+type KeyAlgT int
 
 const (
-	KeyUnknown KeyAlg = iota
+	KeyUnknown KeyAlgT = iota
 	KeyRSA
 	KeyECP256
 	KeyECP384
 	KeyEd25519 // ECPoint holds the 32-byte public key
 )
 
-// SigAlg identifies a certificate's signature algorithm.
-type SigAlg int
+// SigAlgT identifies a certificate's signature algorithm.
+type SigAlgT int
 
 const (
-	SigUnknown SigAlg = iota
+	SigUnknown SigAlgT = iota
 	SigRSAPKCS1SHA256
 	SigRSAPSSSHA256
 	SigECDSASHA256
@@ -62,7 +62,7 @@ const (
 	SigEd25519
 )
 
-func (a SigAlg) String() string {
+func (a SigAlgT) String() string {
 	switch a {
 	case SigRSAPKCS1SHA256:
 		return "RSA-PKCS1-SHA256"
@@ -83,8 +83,8 @@ func (a SigAlg) String() string {
 	}
 }
 
-// Certificate is a parsed (but not verified) X.509 certificate.
-type Certificate struct {
+// CertificateT is a parsed (but not verified) X.509 certificate.
+type CertificateT struct {
 	Raw []byte // the whole certificate, as encoded
 	TBS []byte // tbsCertificate, exactly as encoded (what the signature covers)
 
@@ -101,7 +101,7 @@ type Certificate struct {
 	NotBefore int64 // seconds since the Unix epoch
 	NotAfter  int64
 
-	KeyAlg  KeyAlg
+	KeyAlg  KeyAlgT
 	SPKI    []byte // whole SubjectPublicKeyInfo, encoded
 	KeyBits []byte // the BIT STRING payload
 
@@ -114,7 +114,7 @@ type Certificate struct {
 	// P-256, 97 for P-384), or the raw 32-byte Ed25519 key.
 	ECPoint []byte
 
-	SigAlg    SigAlg
+	SigAlg    SigAlgT
 	Signature []byte // BIT STRING payload
 
 	HasBasicConstraints bool
@@ -130,8 +130,8 @@ type Certificate struct {
 // Parse parses one DER certificate. A certificate that parses is not
 // a certificate that is trusted, or current, or for the right host —
 // it is only one whose bytes made sense.
-func Parse(data []byte) (*Certificate, error) {
-	c := &Certificate{}
+func Parse(data []byte) (*CertificateT, error) {
+	c := &CertificateT{}
 
 	certTLVs, err := ParseTLVs(data, TagSequence)
 	if err != nil {
@@ -188,10 +188,12 @@ func Parse(data []byte) (*Certificate, error) {
 		return nil, errors.New("no validity period")
 	}
 	var ok1, ok2 bool
-	if c.NotBefore, ok1 = parseTime(validityTLVs[0].Tag, validityTLVs[0].Body); !ok1 {
+	c.NotBefore, ok1 = parseTime(validityTLVs[0].Tag, validityTLVs[0].Body)
+	if !ok1 {
 		return nil, errors.New("unparseable validity dates")
 	}
-	if c.NotAfter, ok2 = parseTime(validityTLVs[1].Tag, validityTLVs[1].Body); !ok2 {
+	c.NotAfter, ok2 = parseTime(validityTLVs[1].Tag, validityTLVs[1].Body)
+	if !ok2 {
 		return nil, errors.New("unparseable validity dates")
 	}
 	if c.NotAfter < c.NotBefore {
@@ -201,7 +203,8 @@ func Parse(data []byte) (*Certificate, error) {
 	c.Subject = tbsFields[5].Whole
 
 	c.SPKI = tbsFields[6].Whole
-	if err := parseSPKI(c, tbsFields[6].Body); err != nil {
+	err = parseSPKI(c, tbsFields[6].Body)
+	if err != nil {
 		return nil, err
 	}
 
@@ -211,7 +214,8 @@ func Parse(data []byte) (*Certificate, error) {
 		if err != nil {
 			return nil, errors.New("malformed extensions")
 		}
-		if err := parseExtensions(c, extTLVs[0].Body); err != nil {
+		err = parseExtensions(c, extTLVs[0].Body)
+		if err != nil {
 			return nil, err
 		}
 		break
@@ -244,7 +248,7 @@ func Parse(data []byte) (*Certificate, error) {
 // parseExtensions parses the v3 extensions that are acted on:
 // basicConstraints, keyUsage, subjectAltName. An unrecognised
 // CRITICAL extension causes the certificate to be refused.
-func parseExtensions(c *Certificate, exts []byte) error {
+func parseExtensions(c *CertificateT, exts []byte) error {
 	extTLVs, err := ParseTLVs(exts, TagSequence, TagRepeat)
 	if err != nil {
 		return errors.New("malformed extension")
@@ -290,7 +294,8 @@ func parseExtensions(c *Certificate, exts []byte) error {
 				i++
 			}
 			if i < len(bc) && bc[i].Tag == TagInteger {
-				if v, ok := Uint(bc[i].Body); ok {
+				v, ok := Uint(bc[i].Body)
+				if ok {
 					c.HasPathLen = true
 					c.PathLen = v
 				}
@@ -353,7 +358,7 @@ func parseExtensions(c *Certificate, exts []byte) error {
 
 // parseSPKI parses a SubjectPublicKeyInfo for RSA, EC (P-256/P-384),
 // or Ed25519 keys.
-func parseSPKI(c *Certificate, spki []byte) error {
+func parseSPKI(c *CertificateT, spki []byte) error {
 	spkiFields, err := ParseTLVs(spki, TagSequence, TagBitString)
 	if err != nil {
 		return errors.New("malformed public key")
@@ -449,7 +454,7 @@ func parseSPKI(c *Certificate, spki []byte) error {
 }
 
 var sigAlgOids = []struct {
-	alg SigAlg
+	alg SigAlgT
 	oid []byte
 }{
 	{SigRSAPKCS1SHA256, oidRSAPKCS1SHA256},
@@ -461,7 +466,7 @@ var sigAlgOids = []struct {
 	{SigEd25519, oidEd25519},
 }
 
-func sigAlgFromOID(oid []byte) SigAlg {
+func sigAlgFromOID(oid []byte) SigAlgT {
 	for _, sigAlgOid := range sigAlgOids {
 		if OIDIs(oid, sigAlgOid.oid) {
 			return sigAlgOid.alg
@@ -471,14 +476,14 @@ func sigAlgFromOID(oid []byte) SigAlg {
 }
 
 // ValidAt reports whether NotBefore <= now <= NotAfter.
-func (c *Certificate) ValidAt(now int64) bool {
+func (c *CertificateT) ValidAt(now int64) bool {
 	return c.NotBefore <= now && now <= c.NotAfter
 }
 
 // IssuedBy reports whether parent's Subject equals child's Issuer. A
 // necessary condition for a chain link, nowhere near a sufficient
 // one — the signature check is what makes it mean something.
-func IssuedBy(child, parent *Certificate) bool {
+func IssuedBy(child, parent *CertificateT) bool {
 	return len(child.Issuer) == len(parent.Subject) &&
 		string(child.Issuer) == string(parent.Subject)
 }

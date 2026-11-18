@@ -27,7 +27,7 @@ func clampScalar(in [32]byte) [32]byte {
 // feCcopy(f,g,b) already has exactly this "f=b?g:f" branchless
 // semantics for one field element; this applies it to all four of a
 // point's coordinates.
-func geCSelect(a, b *ge, bit int32) {
+func geCSelect(a, b *geT, bit int32) {
 	feCcopy(&a.X, &b.X, bit)
 	feCcopy(&a.Y, &b.Y, bit)
 	feCcopy(&a.Z, &b.Z, bit)
@@ -39,17 +39,17 @@ func geCSelect(a, b *ge, bit int32) {
 // 255 is always 0 and bit 254 is always 1, so this covers every set
 // bit), each doing an unconditional doubling followed by an
 // unconditional add against the fixed base point (bWindow[0], which
-// is 1*B in gePrecomp form), with geCSelect choosing the doubled or
+// is 1*B in gePrecompT form), with geCSelect choosing the doubled or
 // doubled-then-added result based on the current bit. This does NOT
 // use checkEquation's sliding-window table/lookup, which point.go
 // documents as vartime and safe only for verification.
-func geScalarMultBase(scalar [32]byte) ge {
-	var acc ge
+func geScalarMultBase(scalar [32]byte) geT {
+	var acc geT
 	geZero(&acc)
 	for i := 254; 0 <= i; i-- {
-		var doubled ge
+		var doubled geT
 		geDouble(&doubled, &acc)
-		var added ge
+		var added geT
 		geMadd(&added, &doubled, &bWindow[0])
 		geCSelect(&doubled, &added, scalarBit(scalar[:], i))
 		acc = doubled

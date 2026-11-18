@@ -1,7 +1,7 @@
 package tls13_test
 
-// Tests this repo's own server (ServerConn) against this repo's own
-// client (ClientConn) -- the inverse of conn_test.go, which tests this
+// Tests this repo's own server (ServerConnT) against this repo's own
+// client (ClientConnT) -- the inverse of conn_test.go, which tests this
 // repo's client against a reference crypto/tls server. dialClient,
 // pumpClient, and pumpUntil are defined in conn_test.go and reused
 // here unchanged, since both files are the same package.
@@ -23,7 +23,7 @@ import (
 // identity for "localhost" and parses it with this package's own
 // x509.Parse, for tests that need the leaf's SPKI (pin mode) or want
 // to hand the raw DER+seed to NewServer.
-func newSelfSignedIdentity(t *testing.T) (certDER [][]byte, seed [32]byte, leaf *ix509.Certificate) {
+func newSelfSignedIdentity(t *testing.T) (certDER [][]byte, seed [32]byte, leaf *ix509.CertificateT) {
 	t.Helper()
 	id, err := selfsigned.Generate("localhost", time.Now().Unix())
 	if err != nil {
@@ -36,11 +36,11 @@ func newSelfSignedIdentity(t *testing.T) (certDER [][]byte, seed [32]byte, leaf 
 	return [][]byte{id.CertDER}, id.Seed, leaf
 }
 
-// pinToLeaf returns a PinFunc that accepts exactly leaf's SPKI --
+// pinToLeaf returns a PinFuncT that accepts exactly leaf's SPKI --
 // this is what a client pins to when the server it is talking to is
-// this repo's own, self-signed, ServerConn (see the plan's section 3
+// this repo's own, self-signed, ServerConnT (see the plan's section 3
 // for why SetPin rather than SetVerify is used here).
-func pinToLeaf(leaf *ix509.Certificate) ourtls.PinFunc {
+func pinToLeaf(leaf *ix509.CertificateT) ourtls.PinFuncT {
 	want := sha256.Sum256(leaf.SPKI)
 	return func(host string, got [32]byte) (bool, string) {
 		if got != want {
@@ -50,14 +50,14 @@ func pinToLeaf(leaf *ix509.Certificate) ourtls.PinFunc {
 	}
 }
 
-// serveEchoOnce runs one ServerConn to completion over raw, reading
+// serveEchoOnce runs one ServerConnT to completion over raw, reading
 // in chunkSize-sized pieces (0 means a generous default): handshake,
 // then read one application-data message and echo it back prefixed
-// with "echo:". configure, if not nil, is called on the ServerConn
+// with "echo:". configure, if not nil, is called on the ServerConnT
 // right after construction -- e.g. to set up mTLS via SetClientVerify/
 // SetClientPin before the handshake begins. Returns the server's
 // Err() if it failed (including an mTLS failure), nil otherwise.
-func serveEchoOnce(t *testing.T, raw net.Conn, certDER [][]byte, seed [32]byte, chunkSize int, configure func(*ourtls.ServerConn)) error {
+func serveEchoOnce(t *testing.T, raw net.Conn, certDER [][]byte, seed [32]byte, chunkSize int, configure func(*ourtls.ServerConnT)) error {
 	t.Helper()
 
 	var sendErr error
@@ -108,12 +108,12 @@ func serveEchoOnce(t *testing.T, raw net.Conn, certDER [][]byte, seed [32]byte, 
 	return nil
 }
 
-// listenAndServeOurServer starts a one-shot ServerConn on an
+// listenAndServeOurServer starts a one-shot ServerConnT on an
 // ephemeral localhost port, echoing one message (see serveEchoOnce).
 // Returns the address, a WaitGroup the caller should Wait on, and a
 // channel that receives the server's final error (nil on success)
 // once it's done.
-func listenAndServeOurServer(t *testing.T, certDER [][]byte, seed [32]byte, chunkSize int, configure func(*ourtls.ServerConn)) (addr string, wg *sync.WaitGroup, serverErr <-chan error) {
+func listenAndServeOurServer(t *testing.T, certDER [][]byte, seed [32]byte, chunkSize int, configure func(*ourtls.ServerConnT)) (addr string, wg *sync.WaitGroup, serverErr <-chan error) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -147,7 +147,8 @@ func TestServerHandshakeAndEcho(t *testing.T) {
 	c, raw, received := dialClient(t, addr, "localhost")
 	c.SetPin(pinToLeaf(leaf))
 
-	if err := c.Start(); err != nil {
+	err := c.Start()
+	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -159,7 +160,8 @@ func TestServerHandshakeAndEcho(t *testing.T) {
 		t.Fatalf("handshake did not establish")
 	}
 
-	if err := c.Write([]byte("ping")); err != nil {
+	err = c.Write([]byte("ping"))
+	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 
@@ -168,7 +170,8 @@ func TestServerHandshakeAndEcho(t *testing.T) {
 		t.Fatalf("failed waiting for echo: %v", c.Err())
 	}
 
-	if got := received.String(); got != "echo:ping" {
+	got := received.String()
+	if got != "echo:ping" {
 		t.Fatalf("got %q, want %q", got, "echo:ping")
 	}
 
@@ -190,7 +193,8 @@ func TestServerHandshakeSmallChunks(t *testing.T) {
 			c, raw, _ := dialClient(t, addr, "localhost")
 			c.SetPin(pinToLeaf(leaf))
 
-			if err := c.Start(); err != nil {
+			err := c.Start()
+			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
 
@@ -211,7 +215,7 @@ func TestServerHandshakeSmallChunks(t *testing.T) {
 // buildRawClientHello hand-builds a minimal, otherwise-valid
 // ClientHello record (TLS record header + handshake header + body)
 // with one aspect deliberately wrong, to exercise
-// ServerConn.handleClientHello's rejection paths directly. This
+// ServerConnT.handleClientHello's rejection paths directly. This
 // package (tls13_test) has no access to tls13's own unexported
 // builders/constants, so the bytes are constructed from the public
 // wire format directly rather than by calling into the package.
@@ -277,7 +281,7 @@ func TestServerRejectsMalformedClientHello(t *testing.T) {
 
 // TestServerAnswersCloseNotifyBeforeClosing confirms the server
 // replies with its own close_notify upon receiving the client's,
-// before transitioning to closed -- the same discipline ClientConn already
+// before transitioning to closed -- the same discipline ClientConnT already
 // follows, now checked from the server's side. Checked by watching
 // the raw wire from the client's vantage point (did anything at all
 // come back after we sent close_notify) rather than by instrumenting
@@ -292,7 +296,8 @@ func TestServerAnswersCloseNotifyBeforeClosing(t *testing.T) {
 
 	c, raw, _ := dialClient(t, addr, "localhost")
 	c.SetPin(pinToLeaf(leaf))
-	if err := c.Start(); err != nil {
+	err := c.Start()
+	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	pumpClient(c, raw, 0)
@@ -326,7 +331,7 @@ func TestMTLSWithClientVerify(t *testing.T) {
 	certDER, seed, leaf := newSelfSignedIdentity(t)
 	clientCertDER, clientSeed, clientLeaf := newSelfSignedIdentity(t)
 
-	addr, wg, _ := listenAndServeOurServer(t, certDER, seed, 0, func(s *ourtls.ServerConn) {
+	addr, wg, _ := listenAndServeOurServer(t, certDER, seed, 0, func(s *ourtls.ServerConnT) {
 		s.SetClientVerify(time.Now().Unix(), trustingRootFinder(clientLeaf))
 	})
 
@@ -334,7 +339,8 @@ func TestMTLSWithClientVerify(t *testing.T) {
 	c.SetPin(pinToLeaf(leaf))
 	c.SetClientCert(clientCertDER, clientSeed)
 
-	if err := c.Start(); err != nil {
+	err := c.Start()
+	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -346,7 +352,8 @@ func TestMTLSWithClientVerify(t *testing.T) {
 		t.Fatalf("handshake did not establish")
 	}
 
-	if err := c.Write([]byte("ping")); err != nil {
+	err = c.Write([]byte("ping"))
+	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 
@@ -354,7 +361,8 @@ func TestMTLSWithClientVerify(t *testing.T) {
 	if c.Failed() {
 		t.Fatalf("failed waiting for echo: %v", c.Err())
 	}
-	if got := received.String(); got != "echo:ping" {
+	got := received.String()
+	if got != "echo:ping" {
 		t.Fatalf("got %q, want %q", got, "echo:ping")
 	}
 
@@ -368,7 +376,7 @@ func TestMTLSWithClientPin(t *testing.T) {
 	clientCertDER, clientSeed, clientLeaf := newSelfSignedIdentity(t)
 	clientFP := sha256.Sum256(clientLeaf.SPKI)
 
-	addr, wg, _ := listenAndServeOurServer(t, certDER, seed, 0, func(s *ourtls.ServerConn) {
+	addr, wg, _ := listenAndServeOurServer(t, certDER, seed, 0, func(s *ourtls.ServerConnT) {
 		s.SetClientPin(func(got [32]byte) (bool, string) {
 			if got != clientFP {
 				return false, "pin mismatch"
@@ -381,7 +389,8 @@ func TestMTLSWithClientPin(t *testing.T) {
 	c.SetPin(pinToLeaf(leaf))
 	c.SetClientCert(clientCertDER, clientSeed)
 
-	if err := c.Start(); err != nil {
+	err := c.Start()
+	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -393,7 +402,8 @@ func TestMTLSWithClientPin(t *testing.T) {
 		t.Fatalf("handshake did not establish")
 	}
 
-	if err := c.Write([]byte("ping")); err != nil {
+	err = c.Write([]byte("ping"))
+	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 
@@ -401,7 +411,8 @@ func TestMTLSWithClientPin(t *testing.T) {
 	if c.Failed() {
 		t.Fatalf("failed waiting for echo: %v", c.Err())
 	}
-	if got := received.String(); got != "echo:ping" {
+	got := received.String()
+	if got != "echo:ping" {
 		t.Fatalf("got %q, want %q", got, "echo:ping")
 	}
 
@@ -424,7 +435,7 @@ func TestMTLSWithClientPin(t *testing.T) {
 func TestMTLSRequiredButClientDeclines(t *testing.T) {
 	certDER, seed, leaf := newSelfSignedIdentity(t)
 
-	addr, wg, serverErr := listenAndServeOurServer(t, certDER, seed, 0, func(s *ourtls.ServerConn) {
+	addr, wg, serverErr := listenAndServeOurServer(t, certDER, seed, 0, func(s *ourtls.ServerConnT) {
 		s.SetClientPin(func(got [32]byte) (bool, string) { return true, "" })
 	})
 
@@ -433,13 +444,15 @@ func TestMTLSRequiredButClientDeclines(t *testing.T) {
 	// No SetClientCert: the client answers CertificateRequest with an
 	// empty Certificate, the compliant way to decline.
 
-	if err := c.Start(); err != nil {
+	err := c.Start()
+	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	pumpClient(c, raw, 0)
 
 	wg.Wait()
-	if err := <-serverErr; err == nil {
+	err = <-serverErr
+	if err == nil {
 		t.Fatalf("expected the server to fail when mTLS is required but the client presented no certificate")
 	}
 }
@@ -454,7 +467,7 @@ func TestMTLSWrongClientPin(t *testing.T) {
 	_, _, otherLeaf := newSelfSignedIdentity(t) // an unrelated identity
 
 	wrongFP := sha256.Sum256(otherLeaf.SPKI)
-	addr, wg, serverErr := listenAndServeOurServer(t, certDER, seed, 0, func(s *ourtls.ServerConn) {
+	addr, wg, serverErr := listenAndServeOurServer(t, certDER, seed, 0, func(s *ourtls.ServerConnT) {
 		s.SetClientPin(func(got [32]byte) (bool, string) {
 			if got != wrongFP {
 				return false, "pin mismatch"
@@ -467,13 +480,15 @@ func TestMTLSWrongClientPin(t *testing.T) {
 	c.SetPin(pinToLeaf(leaf))
 	c.SetClientCert(clientCertDER, clientSeed)
 
-	if err := c.Start(); err != nil {
+	err := c.Start()
+	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	pumpClient(c, raw, 0)
 
 	wg.Wait()
-	if err := <-serverErr; err == nil {
+	err = <-serverErr
+	if err == nil {
 		t.Fatalf("expected the server to fail when the client's certificate does not match -client-pin")
 	}
 }

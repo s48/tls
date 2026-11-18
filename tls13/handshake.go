@@ -28,7 +28,7 @@ var hrrRandom = [32]byte{
 // processHandshakeMsg dispatches one fully- (or, for an oversized
 // skipped message, never-) reassembled handshake message. Ported
 // from process_handshake_msg.
-func (c *ClientConn) processHandshakeMsg(hsType byte, body []byte, complete bool) {
+func (c *ClientConnT) processHandshakeMsg(hsType byte, body []byte, complete bool) {
 	switch hsType {
 
 	case hsServerHello:
@@ -121,7 +121,7 @@ func (c *ClientConn) processHandshakeMsg(hsType byte, body []byte, complete bool
 }
 
 // handleServerHello ported from tls.c's handle_server_hello.
-func (c *ClientConn) handleServerHello(msg []byte) {
+func (c *ClientConnT) handleServerHello(msg []byte) {
 	r := newWireReader(msg)
 	r.u16() // legacy_version
 	random := r.bytes(32)
@@ -247,7 +247,7 @@ func (c *ClientConn) handleServerHello(msg []byte) {
 // 4.4.2) and records the chain as views into certBody -- which lives
 // as long as the connection, so nothing is copied. Ported from
 // handle_certificate.
-func (c *ClientConn) handleCertificate(body []byte) {
+func (c *ClientConnT) handleCertificate(body []byte) {
 	if len(body) < 1 {
 		c.fail("tls13: truncated Certificate")
 		return
@@ -365,7 +365,7 @@ func certificateVerifyPreamble(transcriptHash [HashLen]byte, context string) []b
 // Shared between a client checking the server's CertificateVerify and
 // a server checking a client's (mTLS) -- the algorithm switch and
 // per-algorithm verification are identical either way.
-func verifyCertificateVerify(leaf *x509.Certificate, preamble []byte, body []byte) error {
+func verifyCertificateVerify(leaf *x509.CertificateT, preamble []byte, body []byte) error {
 	if len(body) < 4 {
 		return errors.New("truncated CertificateVerify")
 	}
@@ -441,13 +441,14 @@ func verifyCertificateVerify(leaf *x509.Certificate, preamble []byte, body []byt
 // leaf's private key (RFC 8446 section 4.4.3). Without this the chain
 // means nothing: a chain is public, so anyone can replay one. Ported
 // from handle_certificate_verify.
-func (c *ClientConn) handleCertificateVerify(body []byte) {
+func (c *ClientConnT) handleCertificateVerify(body []byte) {
 	if !c.haveLeaf || !c.haveThCerts {
 		c.fail("tls13: CertificateVerify before Certificate")
 		return
 	}
 	preamble := certificateVerifyPreamble(c.thCerts, certVerifyContextServer)
-	if err := verifyCertificateVerify(c.leaf, preamble, body); err != nil {
+	err := verifyCertificateVerify(c.leaf, preamble, body)
+	if err != nil {
 		c.fail("tls13: " + err.Error())
 	}
 }
@@ -462,7 +463,7 @@ func (c *ClientConn) handleCertificateVerify(body []byte) {
 // uses; see tls.c's own comment for why (the chain check used to run
 // before the client's Finished, and some real servers close an idle
 // socket before it finishes).
-func (c *ClientConn) handleServerFinished(msg []byte) {
+func (c *ClientConnT) handleServerFinished(msg []byte) {
 	if len(msg) != HashLen {
 		c.fail("tls13: bad Finished length")
 		return
@@ -585,7 +586,8 @@ func (c *ClientConn) handleServerFinished(msg []byte) {
 		}
 		c.peerAuthOk = true
 	} else {
-		if err := VerifyChain(c.chain, c.host, c.verifyNow, c.findRoot); err != nil {
+		err := VerifyChain(c.chain, c.host, c.verifyNow, c.findRoot)
+		if err != nil {
 			c.fail(err.Error())
 			return
 		}

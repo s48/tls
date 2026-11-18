@@ -39,7 +39,7 @@ func trimLeadingZeros(b []byte) []byte {
 // the certificate, so they are not distinguished.
 //
 // Verification only -- not constant time; nothing passed here may be secret.
-func Verify(curve Curve, point_, r, s, hash []byte) bool {
+func Verify(curve CurveT, point_, r, s, hash []byte) bool {
 	cv := curveFor(curve)
 	if cv == nil {
 		return false
@@ -56,7 +56,7 @@ func Verify(curve Curve, point_, r, s, hash []byte) bool {
 	if 0 <= cmpN(qx, cv.p) || 0 <= cmpN(qy, cv.p) {
 		return false
 	}
-	q := point{x: qx, y: qy, z: cloneLimbs(cv.one)}
+	q := pointT{x: qx, y: qy, z: cloneLimbs(cv.one)}
 
 	// The point must be ON the curve: y^2 == x^3 - 3x + b.
 	y2 := feMul(cv, q.y, q.y)
@@ -116,7 +116,7 @@ func Verify(curve Curve, point_, r, s, hash []byte) bool {
 	u1 := fromMont(u1m, cv.montN)
 	u2 := fromMont(u2m, cv.montN)
 
-	g := point{x: cloneLimbs(cv.gx), y: cloneLimbs(cv.gy), z: cloneLimbs(cv.one)}
+	g := pointT{x: cloneLimbs(cv.gx), y: cloneLimbs(cv.gy), z: cloneLimbs(cv.one)}
 	rPt := shamir(cv, u1, g, u2, q)
 
 	if pointIsZero(rPt) {

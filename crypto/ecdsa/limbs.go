@@ -103,7 +103,7 @@ func modSub(a, b, m []uint32) []uint32 {
 // -- Montgomery arithmetic (used only for the scalar field mod n; the
 // field mod p is handled by Solinas reduction in field.go instead) --
 
-type montCtx struct {
+type montCtxT struct {
 	m     []uint32
 	n0inv uint32
 	rr    []uint32 // R^2 mod m
@@ -118,7 +118,7 @@ func n0invOf(m0 uint32) uint32 {
 }
 
 // montMul computes a*b*R^-1 mod mc.m via CIOS (interleaved multiply-reduce).
-func montMul(a, b []uint32, mc *montCtx) []uint32 {
+func montMul(a, b []uint32, mc *montCtxT) []uint32 {
 	nl := len(mc.m)
 	t := make([]uint32, nl+2)
 
@@ -160,9 +160,9 @@ func montMul(a, b []uint32, mc *montCtx) []uint32 {
 	return out
 }
 
-func montSetup(m []uint32) *montCtx {
+func montSetup(m []uint32) *montCtxT {
 	nl := len(m)
-	mc := &montCtx{m: m, n0inv: n0invOf(m[0])}
+	mc := &montCtxT{m: m, n0inv: n0invOf(m[0])}
 
 	// R^2 mod m by doubling from 1, 2*32*nl times: 32*nl doublings reach
 	// R, the rest reach R^2. Shifts, compares and subtracts only --
@@ -185,8 +185,8 @@ func montSetup(m []uint32) *montCtx {
 	return mc
 }
 
-func toMont(a []uint32, mc *montCtx) []uint32   { return montMul(a, mc.rr, mc) }
-func fromMont(a []uint32, mc *montCtx) []uint32 { return montMul(a, oneLimbs(len(mc.m)), mc) }
+func toMont(a []uint32, mc *montCtxT) []uint32   { return montMul(a, mc.rr, mc) }
+func fromMont(a []uint32, mc *montCtxT) []uint32 { return montMul(a, oneLimbs(len(mc.m)), mc) }
 
 // -- modular inversion --
 //
@@ -260,7 +260,7 @@ func invMod(a, m []uint32) []uint32 {
 }
 
 // montInv returns the inverse of a Montgomery-form value, in Montgomery form.
-func montInv(a []uint32, mc *montCtx) []uint32 {
+func montInv(a []uint32, mc *montCtxT) []uint32 {
 	x := fromMont(a, mc)
 	x = invMod(x, mc.m)
 	return toMont(x, mc)

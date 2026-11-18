@@ -94,26 +94,30 @@ func TestOpenRejectsTamperedCiphertextAndAD(t *testing.T) {
 
 	ciphertext, tag := Seal(key, nonce, ad, plaintext)
 
-	if _, ok := Open(key, nonce, ad, ciphertext, tag); !ok {
+	_, ok := Open(key, nonce, ad, ciphertext, tag)
+	if !ok {
 		t.Fatal("Open rejected a genuine tag")
 	}
 
 	tampered := append([]byte{}, ciphertext...)
 	tampered[0] ^= 0x01
-	if _, ok := Open(key, nonce, ad, tampered, tag); ok {
+	_, ok = Open(key, nonce, ad, tampered, tag)
+	if ok {
 		t.Error("Open accepted tampered ciphertext")
 	}
 
 	tamperedAD := append([]byte{}, ad...)
 	tamperedAD[0] ^= 0x01
-	if _, ok := Open(key, nonce, tamperedAD, ciphertext, tag); ok {
+	_, ok = Open(key, nonce, tamperedAD, ciphertext, tag)
+	if ok {
 		t.Error("Open accepted tampered associated data")
 	}
 
 	var wrongTag [16]byte
 	copy(wrongTag[:], tag[:])
 	wrongTag[0] ^= 0x01
-	if _, ok := Open(key, nonce, ad, ciphertext, wrongTag); ok {
+	_, ok = Open(key, nonce, ad, ciphertext, wrongTag)
+	if ok {
 		t.Error("Open accepted a corrupted tag")
 	}
 }

@@ -16,24 +16,24 @@ var iv = [8]uint64{
 	0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
 }
 
-// Digest wraps a sha512.Digest started from the SHA-384 IV. Copying it by
-// value yields an independent snapshot, same as sha512.Digest.
-type Digest struct {
-	d sha512.Digest
+// DigestT wraps a sha512.DigestT started from the SHA-384 IV. Copying it by
+// value yields an independent snapshot, same as sha512.DigestT.
+type DigestT struct {
+	d sha512.DigestT
 }
 
-func New() *Digest {
-	return &Digest{d: *sha512.NewWithState(iv)}
+func New() *DigestT {
+	return &DigestT{d: *sha512.NewWithState(iv)}
 }
 
-func (d *Digest) Write(p []byte) (int, error) {
+func (d *DigestT) Write(p []byte) (int, error) {
 	return d.d.Write(p)
 }
 
 // Sum appends the 48-byte SHA-384 digest to dst, truncated from the
 // underlying 64-byte SHA-512-shaped output. Truncation is part of the
 // definition, not an optimization: the remaining 16 bytes are discarded.
-func (d *Digest) Sum(dst []byte) []byte {
+func (d *DigestT) Sum(dst []byte) []byte {
 	full := d.d.Sum(nil)
 	return append(dst, full[:Size]...)
 }

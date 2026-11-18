@@ -143,13 +143,16 @@ func TestCrossCheckAgainstIndependentImpl(t *testing.T) {
 
 func TestExpandMaxLengthBound(t *testing.T) {
 	var prk [32]byte
-	if _, err := hkdfExpand(prk, nil, maxExpand); err != nil {
+	_, err := hkdfExpand(prk, nil, maxExpand)
+	if err != nil {
 		t.Fatalf("hkdfExpand at exactly maxExpand (%d) should succeed, got error: %v", maxExpand, err)
 	}
-	if _, err := hkdfExpand(prk, nil, maxExpand+1); err == nil {
+	_, err = hkdfExpand(prk, nil, maxExpand+1)
+	if err == nil {
 		t.Fatalf("hkdfExpand at maxExpand+1 should fail, got no error")
 	}
-	if _, err := hkdfExpand(prk, nil, -1); err == nil {
+	_, err = hkdfExpand(prk, nil, -1)
+	if err == nil {
 		t.Fatalf("hkdfExpand with negative length should fail, got no error")
 	}
 }

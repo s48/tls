@@ -51,7 +51,7 @@ func checkEquation(signature, publicKey []byte, h [32]byte) bool {
 		return false
 	}
 
-	var minusA, minusR ge
+	var minusA, minusR geT
 	if !geFromBytesNegVartime(&minusA, publicKey) {
 		return false
 	}
@@ -59,9 +59,9 @@ func checkEquation(signature, publicKey []byte, h [32]byte) bool {
 		return false
 	}
 
-	var lutA [pWindowSize]geCached
+	var lutA [pWindowSize]geCachedT
 	{
-		var minusA2, tmp ge
+		var minusA2, tmp geT
 		geDouble(&minusA2, &minusA)
 		geCache(&lutA[0], &minusA)
 		for i := 1; i < pWindowSize; i++ {
@@ -80,7 +80,7 @@ func checkEquation(signature, publicKey []byte, h [32]byte) bool {
 	sum := &minusA // reuse, as the C does, for clarity of correspondence
 	geZero(sum)
 	for 0 <= i {
-		var tmp ge
+		var tmp geT
 		geDouble(&tmp, sum)
 		*sum = tmp
 
@@ -99,10 +99,10 @@ func checkEquation(signature, publicKey []byte, h [32]byte) bool {
 		i--
 	}
 
-	var cached geCached
+	var cached geCachedT
 	geCache(&cached, &minusR)
 	geAdd(sum, sum, &cached)
-	var dbl ge
+	var dbl geT
 	geDouble(&dbl, sum)
 	geDouble(sum, &dbl)
 	geDouble(&dbl, sum)

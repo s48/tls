@@ -4,44 +4,44 @@
 // check a TLS 1.3 server's CertificateVerify signature.
 //
 // The field arithmetic here (radix 2^25.5, limbs [10]int32, the
-// invsqrt-based inversion) duplicates crypto/curve25519's "fe" code
+// invsqrt-based inversion) duplicates crypto/curve25519's "feT" code
 // rather than importing it: that package keeps its field type and helpers
 // unexported, and the two curves (Montgomery vs. twisted Edwards) only
 // share this low-level field layer, so a small local copy is simpler than
 // exporting curve25519 internals purely for this reuse.
 package ed25519
 
-// fe is a field element modulo 2^255-19, in radix 2^25.5 (limbs alternate
+// feT is a field element modulo 2^255-19, in radix 2^25.5 (limbs alternate
 // between 26-bit and 25-bit significance), exactly as Monocypher represents
 // it.
-type fe [10]int32
+type feT [10]int32
 
-var feOneVal = fe{1}
+var feOneVal = feT{1}
 
 // sqrt(-1) mod 2^255-19.
-var sqrtm1 = fe{
+var sqrtm1 = feT{
 	-32595792, -7943725, 9377950, 3500415, 12389472,
 	-272473, -25146209, -2005654, 326686, 11406482,
 }
 
-func feZero(h *fe) { *h = fe{} }
-func feOne(h *fe)  { *h = feOneVal }
+func feZero(h *feT) { *h = feT{} }
+func feOne(h *feT)  { *h = feOneVal }
 
-func feCopy(h, f *fe) { *h = *f }
+func feCopy(h, f *feT) { *h = *f }
 
-func feNeg(h, f *fe) {
+func feNeg(h, f *feT) {
 	for i := 0; i < 10; i++ {
 		h[i] = -f[i]
 	}
 }
 
-func feAdd(h, f, g *fe) {
+func feAdd(h, f, g *feT) {
 	for i := 0; i < 10; i++ {
 		h[i] = f[i] + g[i]
 	}
 }
 
-func feSub(h, f, g *fe) {
+func feSub(h, f, g *feT) {
 	for i := 0; i < 10; i++ {
 		h[i] = f[i] - g[i]
 	}
@@ -52,7 +52,7 @@ func feSub(h, f, g *fe) {
 // unlike curve25519's cswap/ccopy this has no constant-time obligation; it
 // is kept branchless anyway simply because that's what invSqrt's ported
 // logic (below) was built on.
-func feCcopy(f, g *fe, b int32) {
+func feCcopy(f, g *feT, b int32) {
 	mask := -b
 	for i := 0; i < 10; i++ {
 		x := (f[i] ^ g[i]) & mask
@@ -77,7 +77,7 @@ func store32le(dst []byte, v uint32) {
 
 // feCarry performs Monocypher's signed carry propagation, turning ten
 // loosely-bounded accumulators into a properly-bounded field element.
-func feCarry(h *fe, t [10]int64) {
+func feCarry(h *feT, t [10]int64) {
 	var c int64
 	c = (t[0] + (1 << 25)) >> 26
 	t[0] -= c << 26
@@ -124,7 +124,7 @@ func feCarry(h *fe, t [10]int64) {
 // specifies how many high bits of the top byte to ignore (1 here, so the
 // sign/parity bit used for point compression is masked off, exactly as
 // X25519's decode does for the same reason).
-func feFromBytesMask(h *fe, s []byte, nbMask uint) {
+func feFromBytesMask(h *feT, s []byte, nbMask uint) {
 	mask := uint32(0xffffff) >> nbMask
 	t := [10]int64{
 		int64(load32le(s[0:])),
@@ -141,9 +141,9 @@ func feFromBytesMask(h *fe, s []byte, nbMask uint) {
 	feCarry(h, t)
 }
 
-func feFromBytes(h *fe, s []byte) { feFromBytesMask(h, s, 1) }
+func feFromBytes(h *feT, s []byte) { feFromBytesMask(h, s, 1) }
 
-func feToBytes(s []byte, h *fe) {
+func feToBytes(s []byte, h *feT) {
 	var t [10]int32
 	copy(t[:], h[:])
 	q := (19*t[9] + (1 << 24)) >> 25
@@ -173,7 +173,7 @@ func feToBytes(s []byte, h *fe) {
 	store32le(s[28:], uint32(t[8])>>20|uint32(t[9])<<6)
 }
 
-func feMulSmall(h, f *fe, g int32) {
+func feMulSmall(h, f *feT, g int32) {
 	var t [10]int64
 	for i := 0; i < 10; i++ {
 		t[i] = int64(f[i]) * int64(g)
@@ -181,7 +181,7 @@ func feMulSmall(h, f *fe, g int32) {
 	feCarry(h, t)
 }
 
-func feMul(h, f, g *fe) {
+func feMul(h, f, g *feT) {
 	f0, f1, f2, f3, f4 := f[0], f[1], f[2], f[3], f[4]
 	f5, f6, f7, f8, f9 := f[5], f[6], f[7], f[8], f[9]
 	g0, g1, g2, g3, g4 := g[0], g[1], g[2], g[3], g[4]
@@ -215,7 +215,7 @@ func feMul(h, f, g *fe) {
 	feCarry(h, [10]int64{t0, t1, t2, t3, t4, t5, t6, t7, t8, t9})
 }
 
-func feSq(h, f *fe) {
+func feSq(h, f *feT) {
 	f0, f1, f2, f3, f4 := f[0], f[1], f[2], f[3], f[4]
 	f5, f6, f7, f8, f9 := f[5], f[6], f[7], f[8], f[9]
 	f0_2, f1_2, f2_2, f3_2 := f0*2, f1*2, f2*2, f3*2
@@ -259,7 +259,7 @@ func verify32(a, b []byte) bool {
 	return diff == 0
 }
 
-func feIsEqual(f, g *fe) bool {
+func feIsEqual(f, g *feT) bool {
 	var fs, gs [32]byte
 	feToBytes(fs[:], f)
 	feToBytes(gs[:], g)
@@ -273,8 +273,8 @@ func feIsEqual(f, g *fe) bool {
 //
 // It returns true iff x is a square (or zero). The sign of the result is
 // not guaranteed. See Monocypher's monocypher.c for the derivation.
-func invSqrt(isr, x *fe) bool {
-	var t0, t1, t2 fe
+func invSqrt(isr, x *feT) bool {
+	var t0, t1, t2 feT
 
 	feSq(&t0, x)
 	feSq(&t1, &t0)
@@ -329,7 +329,7 @@ func invSqrt(isr, x *fe) bool {
 	feMul(quartic, quartic, x)
 
 	check := &t2
-	var zeroFE fe
+	var zeroFE feT
 	z0 := feIsEqual(x, &zeroFE)
 	feOne(check)
 	p1 := feIsEqual(quartic, check)
@@ -350,8 +350,8 @@ func invSqrt(isr, x *fe) bool {
 
 // feInvert computes out = 1/x using the identity 1/x = x * invsqrt(x^2)^2,
 // exactly as Monocypher's fe_invert does.
-func feInvert(out, x *fe) {
-	var tmp fe
+func feInvert(out, x *feT) {
+	var tmp feT
 	feSq(&tmp, x)
 	invSqrt(&tmp, &tmp)
 	feSq(&tmp, &tmp)
@@ -361,7 +361,7 @@ func feInvert(out, x *fe) {
 // feIsOdd reports whether the canonical encoding of f has an odd low bit,
 // mirroring Monocypher's fe_isodd (used to recover the sign bit of x when
 // compressing/decompressing an Edwards point).
-func feIsOdd(f *fe) int {
+func feIsOdd(f *feT) int {
 	var s [32]byte
 	feToBytes(s[:], f)
 	return int(s[0] & 1)

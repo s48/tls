@@ -8,7 +8,7 @@ import (
 	"tls13/crypto/ed25519"
 )
 
-func buildTestCert(t *testing.T, host string) (*Certificate, []byte, [32]byte) {
+func buildTestCert(t *testing.T, host string) (*CertificateT, []byte, [32]byte) {
 	var seed [32]byte
 	for i := range seed {
 		seed[i] = byte(i + 1)
@@ -81,7 +81,8 @@ func TestBuildSelfSignedEd25519RoundTrip(t *testing.T) {
 
 			// Independent, far stricter parser: stdlib's crypto/x509
 			// should also accept this as well-formed DER, test-only.
-			if _, err := gostdx509.ParseCertificate(der); err != nil {
+			_, err := gostdx509.ParseCertificate(der)
+			if err != nil {
 				t.Errorf("stdlib crypto/x509.ParseCertificate rejected the generated certificate: %v", err)
 			}
 		})
