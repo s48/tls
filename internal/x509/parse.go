@@ -61,6 +61,7 @@ const (
 	SigRSAPKCS1SHA384
 	SigRSAPKCS1SHA512
 	SigECDSASHA384
+	SigEd25519
 )
 
 func (a SigAlg) String() string {
@@ -77,6 +78,8 @@ func (a SigAlg) String() string {
 		return "RSA-PKCS1-SHA512"
 	case SigECDSASHA384:
 		return "ECDSA-SHA384"
+	case SigEd25519:
+		return "Ed25519"
 	default:
 		return "unknown"
 	}
@@ -535,6 +538,7 @@ var sigAlgOids = []struct {
 	{SigRSAPKCS1SHA384, oidRSAPKCS1SHA384},
 	{SigRSAPKCS1SHA512, oidRSAPKCS1SHA512},
 	{SigECDSASHA384, oidECDSASHA384},
+	{SigEd25519, oidEd25519},
 }
 
 func sigAlgFromOID(oid []byte) SigAlg {

@@ -5,6 +5,8 @@
 package main
 
 import (
+	"encoding/hex"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -15,19 +17,27 @@ import (
 	"tls13/tls13"
 )
 
+// pin lets this CLI exercise SetPin instead of SetVerify, for a
+// self-signed/test server with no root-store path to trust yet (e.g.
+// cmd/tlsserver, which prints its own SPKI SHA-256 fingerprint on
+// startup for exactly this).
+var pin = flag.String("pin", "", "expected SPKI SHA-256 fingerprint (hex); use SetPin instead of SetVerify")
+
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "usage: %s <host> [port] [path]\n", os.Args[0])
+	flag.Parse()
+	args := flag.Args()
+	if len(args) < 1 {
+		fmt.Fprintf(os.Stderr, "usage: %s [-pin <hex>] <host> [port] [path]\n", os.Args[0])
 		os.Exit(1)
 	}
-	host := os.Args[1]
+	host := args[0]
 	port := "443"
-	if 3 <= len(os.Args) {
-		port = os.Args[2]
+	if 2 <= len(args) {
+		port = args[1]
 	}
 	path := "/"
-	if 4 <= len(os.Args) {
-		path = os.Args[3]
+	if 3 <= len(args) {
+		path = args[2]
 	}
 
 	raw, err := net.Dial("tcp", net.JoinHostPort(host, port))
@@ -49,7 +59,23 @@ func main() {
 	}
 
 	conn := tls13.New(host, send, data)
-	conn.SetVerify(time.Now().Unix(), rootstore.Default().Find)
+	if *pin != "" {
+		want, err := hex.DecodeString(*pin)
+		if err != nil || len(want) != 32 {
+			fmt.Fprintf(os.Stderr, "-pin: want a 32-byte hex SHA-256 fingerprint\n")
+			os.Exit(1)
+		}
+		var wantFP [32]byte
+		copy(wantFP[:], want)
+		conn.SetPin(func(host string, spki [32]byte) (bool, string) {
+			if spki == wantFP {
+				return true, ""
+			}
+			return false, "SPKI fingerprint does not match -pin"
+		})
+	} else {
+		conn.SetVerify(time.Now().Unix(), rootstore.Default().Find)
+	}
 
 	if err := conn.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "start: %v\n", err)

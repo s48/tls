@@ -32,10 +32,11 @@ type buffer interface {
 var errBufferFull = errors.New("tls13: buffer full")
 
 // fixedBuf is the only implementation of buffer: a view over a
-// fixed-size array supplied by its owner. Conn embeds one backing
-// array per buffer it needs (record body, handshake-message body,
-// certificate body) and wraps each in a fixedBuf once at construction
-// -- the array itself never moves or grows for the life of the Conn.
+// fixed-size array supplied by its owner. ClientConn/ServerConn each
+// embed one backing array per buffer they need (record body,
+// handshake-message body; ClientConn alone also needs a certificate
+// body) and wrap each in a fixedBuf once at construction -- the array
+// itself never moves or grows for the connection's lifetime.
 type fixedBuf struct {
 	data []byte // fixed length for the life of this buffer
 	n    int

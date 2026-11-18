@@ -1,13 +1,17 @@
-// Package tls13 is a TLS 1.3 client: the record layer and the
-// handshake. Ported from the Zeitlos project's tls.c/tls.h -- see
-// that file's own header comment (reproduced in substance below) and
-// docs/tls.md for the design rationale this port preserves.
+// Package tls13 is a TLS 1.3 client and server: the record layer and
+// the handshake. The client side was ported from the Zeitlos
+// project's tls.c/tls.h -- see that file's own header comment
+// (reproduced in substance below) and docs/tls.md for the design
+// rationale this port preserves. The server side has no C
+// counterpart (zeitlos has no server) and is new design, structured
+// the same way.
 //
 // -- transport agnostic, on purpose --
 //
-// Conn never touches a socket. Ciphertext arrives through Feed and
-// leaves through the send callback passed to New, so the same Conn
-// can run against any transport; cmd/tlsclient wires it to a real
+// Neither ClientConn nor ServerConn ever touches a socket. Ciphertext
+// arrives through Feed and leaves through the send callback passed to
+// New/NewServer, so the same connection can run against any
+// transport; cmd/tlsclient and cmd/tlsserver wire them to a real
 // net.Conn.
 //
 // -- one suite, one group --
@@ -15,7 +19,7 @@
 //	TLS_CHACHA20_POLY1305_SHA256 (0x1303)
 //	x25519                       (0x001d)
 //
-// A server that offers neither gets a clear error rather than a
+// A peer that offers neither gets a clear error rather than a
 // fallback.
 //
 // -- the server is authenticated --
@@ -30,7 +34,7 @@
 //
 //   - No session resumption or 0-RTT.
 //   - No client certificates. A CertificateRequest is answered with
-//     an empty Certificate.
+//     an empty Certificate; ServerConn never sends one.
 //   - No HelloRetryRequest. Detected and reported as an error.
 //   - No renegotiation (not a TLS 1.3 concept).
 //   - KeyUpdate IS handled, because a long-lived connection will get
@@ -78,16 +82,18 @@ const (
 	stateError
 )
 
-// Conn is one TLS 1.3 client connection. It is large -- the record
-// and certificate reassembly buffers dominate -- and, like tls_ctx_t,
-// is meant to be used one connection at a time via New, not shared.
-type Conn struct {
+// ClientConn is one TLS 1.3 client connection. It is large -- the
+// record and certificate reassembly buffers dominate -- and, like
+// tls_ctx_t, is meant to be used one connection at a time via New,
+// not shared. Everything it shares with ServerConn (the record layer,
+// handshake reassembly, Write/Close/Progress) lives in the embedded
+// connCore; see connCore.go.
+type ClientConn struct {
+	connCore
+
 	host string
-	send SendFunc
-	data DataFunc
 
 	state connState
-	err   error
 
 	// -- authentication configuration --
 	verifyNow int64
@@ -98,39 +104,6 @@ type Conn struct {
 	priv, pub               [32]byte
 	clientRandom, sessionID [32]byte
 
-	// -- transcript --
-	//
-	// thPreMsg is a snapshot of transcript taken immediately BEFORE
-	// the current handshake message's header is added. A Finished
-	// message's verify_data covers the transcript up to but NOT
-	// including itself, and by the time a message has been
-	// reassembled it is already in the running hash -- so this has
-	// to be snapshotted before, not reconstructed after the fact.
-	transcript sha256.Digest
-	thPreMsg   sha256.Digest
-
-	// -- schedule --
-	handshakeSecret, masterSecret  [32]byte
-	clientHSSecret, serverHSSecret [32]byte
-	clientAPSecret, serverAPSecret [32]byte
-
-	// -- record protection --
-	rxKey, txKey             [32]byte
-	rxIV, txIV               [12]byte
-	rxSeq, txSeq             uint64
-	rxEncrypted, txEncrypted bool
-
-	// -- record reassembly --
-	recHeader    [5]byte
-	recHeaderLen int
-	recWant      int
-	recBodyArr   [maxRecord]byte
-	recBody      buffer
-
-	nRecords   uint32
-	nHSMsgs    uint32
-	lastHSType byte
-
 	// -- certificate chain --
 	findRootSet   bool
 	certBodyArr   [maxCert]byte
@@ -138,25 +111,12 @@ type Conn struct {
 	chain         [][]byte // views into certBodyArr
 	leaf          *x509.Certificate
 	haveLeaf      bool
-	chainOk       bool // the leaf is authenticated (chain or pin)
 	certRequested bool
 
 	// thCerts is the transcript hash through Certificate, which is
 	// what the CertificateVerify signature covers.
 	thCerts     [32]byte
 	haveThCerts bool
-
-	// -- handshake message reassembly --
-	hsBodyArr   [maxHSMsg]byte
-	hsBody      buffer
-	hsHeader    [4]byte
-	hsHeaderLen int
-	hsInBody    bool
-	hsType      byte
-	hsNeed      int
-	hsAccum     int
-	hsSkipping  bool
-	hsDst       buffer // hsBody or certBody, chosen per message
 }
 
 // New creates a connection for host (used for SNI, and compared
@@ -164,8 +124,10 @@ type Conn struct {
 // called with ciphertext to put on the wire; data is called with
 // decrypted application data. Both may be called re-entrantly from
 // Feed.
-func New(host string, send SendFunc, data DataFunc) *Conn {
-	c := &Conn{host: host, send: send, data: data, state: stateInit}
+func New(host string, send SendFunc, data DataFunc) *ClientConn {
+	c := &ClientConn{host: host, state: stateInit}
+	c.send = send
+	c.data = data
 	c.recBody = newFixedBuf(c.recBodyArr[:])
 	c.hsBody = newFixedBuf(c.hsBodyArr[:])
 	c.certBody = newFixedBuf(c.certBodyArr[:])
@@ -176,7 +138,7 @@ func New(host string, send SendFunc, data DataFunc) *Conn {
 // seconds; 0 means the clock is not set, which chainverify treats as
 // a hard failure rather than license to skip date checks. Exactly one
 // of SetVerify and SetPin must be called before Start.
-func (c *Conn) SetVerify(now int64, findRoot RootFinder) {
+func (c *ClientConn) SetVerify(now int64, findRoot RootFinder) {
 	c.verifyNow = now
 	c.findRoot = findRoot
 	c.findRootSet = findRoot != nil
@@ -185,14 +147,14 @@ func (c *Conn) SetVerify(now int64, findRoot RootFinder) {
 // SetPin configures TOFU-pin authentication instead of a certificate
 // chain. Exactly one of SetVerify and SetPin must be called before
 // Start.
-func (c *Conn) SetPin(pin PinFunc) {
+func (c *ClientConn) SetPin(pin PinFunc) {
 	c.pinFunc = pin
 }
 
 // Start builds and sends the ClientHello. It refuses (returning an
 // error without sending anything) unless exactly one of SetVerify or
 // SetPin was called first.
-func (c *Conn) Start() error {
+func (c *ClientConn) Start() error {
 	hasVerify := c.findRootSet
 	hasPin := c.pinFunc != nil
 	if hasVerify == hasPin {
@@ -220,82 +182,60 @@ func (c *Conn) Start() error {
 		return c.err
 	}
 
-	sendHandshake(c, hsClientHello, w.bytesWritten())
-	if c.state == stateError {
-		return c.err
+	c.sendHandshake(hsClientHello, w.bytesWritten())
+	if c.Failed() {
+		return c.Err()
 	}
 
 	// The dummy ChangeCipherSpec of middlebox compatibility mode: not
 	// part of the transcript, means nothing, exists so the exchange
 	// looks like a TLS 1.2 resumption to things on the path.
-	sendRecord(c, recChangeCipherSpec, []byte{1})
-	if c.state == stateError {
-		return c.err
+	c.sendRecord(recChangeCipherSpec, []byte{1})
+	if c.Failed() {
+		return c.Err()
 	}
 
 	c.state = stateWaitSH
 	return nil
 }
 
-// Write sends application data. It fails before the handshake
-// completes.
-//
-// Checked as two explicit conditions -- established AND chainOk --
-// deliberately never collapsed into one derived flag, so that
-// deferring chain verification (see handleServerFinished) can never
-// quietly become skipping it.
-func (c *Conn) Write(data []byte) error {
-	if c.state != stateEstablished || !c.chainOk {
-		return errors.New("tls13: connection is not established")
-	}
-	for 0 < len(data) {
-		n := len(data)
-		if 16384 < n {
-			n = 16384
-		}
-		sendRecord(c, recApplicationData, data[:n])
-		data = data[n:]
-		if c.state == stateError {
-			return c.err
-		}
-	}
-	return nil
-}
-
-// Close sends close_notify. The underlying transport may be closed
-// immediately after; waiting for the peer's reply buys nothing here.
-func (c *Conn) Close() {
-	if c.state == stateEstablished {
-		sendAlert(c, 1, 0) // warning, close_notify
-	}
-	c.state = stateClosed
-}
-
-func (c *Conn) Established() bool { return c.state == stateEstablished }
-
-// Closed reports whether the peer sent close_notify, or Close was
-// called -- a clean end of stream, not an error.
-func (c *Conn) Closed() bool { return c.state == stateClosed }
-func (c *Conn) Failed() bool { return c.state == stateError }
-
-// Err is nil unless something went wrong.
-func (c *Conn) Err() error {
-	if c.state != stateError {
-		return nil
-	}
-	return c.err
+// Feed delivers ciphertext (or plaintext, before encryption starts)
+// read from the transport. The shared reassembly loop lives in
+// connCore.feed; hsBufferFor and processHandshakeMsg are this side's
+// own answers to the two things it needs from a ClientConn.
+func (c *ClientConn) Feed(data []byte) {
+	c.feed(data, c.hsBufferFor, c.processHandshakeMsg)
 }
 
 // Progress reports handshake progress, for diagnosing a flight that
 // never completes.
-func (c *Conn) Progress() (records, msgs uint32, lastType byte, state byte) {
-	return c.nRecords, c.nHSMsgs, c.lastHSType, byte(c.state)
+func (c *ClientConn) Progress() (records, msgs uint32, lastType byte, state byte) {
+	records, msgs, lastType = c.progress()
+	return records, msgs, lastType, byte(c.state)
 }
 
-func (c *Conn) fail(why string) {
-	if c.state == stateError {
-		return
-	}
+// fail shadows connCore's own, so that a failure routed through
+// ClientConn's dispatch (handshake.go) also updates c.state -- a
+// failure connCore detects on its own, inside the shared record or
+// handshake-reassembly code, updates Failed()/Err() either way, just
+// without a more specific c.state to report through Progress.
+func (c *ClientConn) fail(why string) {
 	c.state = stateError
-	c.err = errors.New(why)
+	c.connCore.fail(why)
+}
+
+// markClosed shadows connCore's own for the same reason fail does.
+func (c *ClientConn) markClosed() {
+	c.state = stateClosed
+	c.connCore.markClosed()
+}
+
+// hsBufferFor routes a Certificate message into its own larger
+// buffer -- it is the one message routinely larger than the rest --
+// and everything else into the general handshake-message buffer.
+func (c *ClientConn) hsBufferFor(hsType byte) buffer {
+	if hsType == hsCertificate {
+		return c.certBody
+	}
+	return c.hsBody
 }

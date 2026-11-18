@@ -24,96 +24,10 @@ var hrrRandom = [32]byte{
 	0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C,
 }
 
-// feedHandshake reassembles handshake bytes, which may span records
-// and may be several messages in one record. Written as a streaming
-// state machine rather than "reassemble a message then parse it"
-// because a certificate chain is routinely larger than any buffer
-// worth spending here, and it still has to reach the transcript byte
-// for byte. Ported from tls.c's feed_handshake.
-func (c *Conn) feedHandshake(p []byte) {
-	for 0 < len(p) && c.state != stateError {
-
-		if !c.hsInBody {
-			take := 4 - c.hsHeaderLen
-			if len(p) < take {
-				take = len(p)
-			}
-			copy(c.hsHeader[c.hsHeaderLen:], p[:take])
-			c.hsHeaderLen += take
-			p = p[take:]
-
-			if c.hsHeaderLen < 4 {
-				return
-			}
-
-			// Snapshot BEFORE the header goes into the running
-			// hash. A Finished arriving later needs the transcript
-			// as it stood at exactly this instant.
-			c.thPreMsg = c.transcript
-
-			c.transcript.Write(c.hsHeader[:])
-
-			c.hsType = c.hsHeader[0]
-			c.hsNeed = int(c.hsHeader[1])<<16 | int(c.hsHeader[2])<<8 | int(c.hsHeader[3])
-			c.hsHeaderLen = 0
-			c.hsAccum = 0
-			c.hsInBody = true
-
-			// The Certificate message goes into its own buffer; it
-			// is the one message routinely larger than the rest
-			// and it is no longer something that can be skipped.
-			if c.hsType == hsCertificate {
-				c.hsDst = c.certBody
-			} else {
-				c.hsDst = c.hsBody
-			}
-			c.hsDst.Reset()
-			c.hsSkipping = c.hsDst.Cap() < c.hsNeed
-
-			c.nHSMsgs++
-			c.lastHSType = c.hsType
-
-			if c.hsNeed == 0 {
-				c.processHandshakeMsg(c.hsType, nil, true)
-				c.hsInBody = false
-			}
-
-			continue
-		}
-
-		take := c.hsNeed - c.hsAccum
-		if len(p) < take {
-			take = len(p)
-		}
-
-		c.transcript.Write(p[:take])
-
-		if !c.hsSkipping {
-			if _, err := c.hsDst.Write(p[:take]); err != nil {
-				c.fail("tls13: handshake message too large")
-				return
-			}
-		}
-
-		c.hsAccum += take
-		p = p[take:]
-
-		if c.hsAccum == c.hsNeed {
-			var body []byte
-			if !c.hsSkipping {
-				body = c.hsDst.Bytes()
-			}
-			c.processHandshakeMsg(c.hsType, body, !c.hsSkipping)
-			c.hsInBody = false
-			c.hsAccum = 0
-		}
-	}
-}
-
 // processHandshakeMsg dispatches one fully- (or, for an oversized
 // skipped message, never-) reassembled handshake message. Ported
 // from process_handshake_msg.
-func (c *Conn) processHandshakeMsg(hsType byte, body []byte, complete bool) {
+func (c *ClientConn) processHandshakeMsg(hsType byte, body []byte, complete bool) {
 	switch hsType {
 
 	case hsServerHello:
@@ -192,7 +106,7 @@ func (c *Conn) processHandshakeMsg(hsType byte, body []byte, complete bool) {
 		c.rxSeq = 0
 		// request_update == 1 asks us to rekey our side too.
 		if 1 <= len(body) && body[0] == 1 {
-			sendHandshake(c, hsKeyUpdate, []byte{0})
+			c.sendHandshake(hsKeyUpdate, []byte{0})
 			UpdateTrafficSecret(&c.clientAPSecret)
 			c.txKey, c.txIV = TrafficKeys(c.clientAPSecret)
 			c.txSeq = 0
@@ -206,7 +120,7 @@ func (c *Conn) processHandshakeMsg(hsType byte, body []byte, complete bool) {
 }
 
 // handleServerHello ported from tls.c's handle_server_hello.
-func (c *Conn) handleServerHello(msg []byte) {
+func (c *ClientConn) handleServerHello(msg []byte) {
 	r := newWireReader(msg)
 	r.u16() // legacy_version
 	random := r.bytes(32)
@@ -332,7 +246,7 @@ func (c *Conn) handleServerHello(msg []byte) {
 // 4.4.2) and records the chain as views into certBody -- which lives
 // as long as the connection, so nothing is copied. Ported from
 // handle_certificate.
-func (c *Conn) handleCertificate(body []byte) {
+func (c *ClientConn) handleCertificate(body []byte) {
 	if len(body) < 1 {
 		c.fail("tls13: truncated Certificate")
 		return
@@ -416,15 +330,34 @@ func (c *Conn) handleCertificate(body []byte) {
 	// check finishes).
 }
 
-// parseECDSASignature splits an X.509/TLS ECDSA-Sig-Value (DER
-// SEQUENCE{INTEGER r, INTEGER s}) into its two components. Trailing
-// bytes after the two INTEGERs make the signature malformed, not
-// something to silently ignore -- that closes a malleability path.
+// certificateVerifyPreamble builds the fixed byte sequence that a
+// CertificateVerify's signature covers (RFC 8446 section 4.4.3): 64
+// spaces, then a context string, then the transcript hash through
+// Certificate. The 64 spaces and the context string exist to make
+// this signature useless in any other protocol.
+//
+// This is currently only ever the SERVER's CertificateVerify -- the
+// client verifies it here, and the server's own signing code (added
+// for the TLS 1.3 server) builds the identical preamble before
+// signing, which is why this lives in one place rather than two. A
+// future client CertificateVerify (mTLS) would need its own variant
+// with a different context string, not a call to this one.
+func certificateVerifyPreamble(transcriptHash [HashLen]byte) []byte {
+	preamble := make([]byte, 0, 64+33+1+HashLen)
+	for i := 0; i < 64; i++ {
+		preamble = append(preamble, 0x20)
+	}
+	preamble = append(preamble, "TLS 1.3, server CertificateVerify"...)
+	preamble = append(preamble, 0x00)
+	preamble = append(preamble, transcriptHash[:]...)
+	return preamble
+}
+
 // handleCertificateVerify is the proof that the peer holds the leaf's
 // private key (RFC 8446 section 4.4.3). Without this the chain means
 // nothing: a chain is public, so anyone can replay one. Ported from
 // handle_certificate_verify.
-func (c *Conn) handleCertificateVerify(body []byte) {
+func (c *ClientConn) handleCertificateVerify(body []byte) {
 	if !c.haveLeaf || !c.haveThCerts {
 		c.fail("tls13: CertificateVerify before Certificate")
 		return
@@ -442,17 +375,7 @@ func (c *Conn) handleCertificateVerify(body []byte) {
 	}
 	sig := body[4 : 4+siglen]
 
-	// The signed content is a fixed preamble, then the transcript.
-	// The 64 spaces and the context string exist to make this
-	// signature useless in any other protocol.
-	signedContent := make([]byte, 0, 64+33+1+HashLen)
-	for i := 0; i < 64; i++ {
-		signedContent = append(signedContent, 0x20)
-	}
-	signedContent = append(signedContent, "TLS 1.3, server CertificateVerify"...)
-	signedContent = append(signedContent, 0x00)
-	signedContent = append(signedContent, c.thCerts[:]...)
-
+	signedContent := certificateVerifyPreamble(c.thCerts)
 	hash := sha256.Sum256(signedContent)
 
 	switch alg {
@@ -531,7 +454,7 @@ func (c *Conn) handleCertificateVerify(body []byte) {
 // uses; see tls.c's own comment for why (the chain check used to run
 // before the client's Finished, and some real servers close an idle
 // socket before it finishes).
-func (c *Conn) handleServerFinished(msg []byte) {
+func (c *ClientConn) handleServerFinished(msg []byte) {
 	if len(msg) != HashLen {
 		c.fail("tls13: bad Finished length")
 		return
@@ -586,8 +509,8 @@ func (c *Conn) handleServerFinished(msg []byte) {
 	// transcript through the SERVER's Finished.
 	var thFin [32]byte
 	if c.certRequested {
-		sendHandshake(c, hsCertificate, []byte{0, 0, 0, 0}) // ctx len 0, list len 0
-		if c.state == stateError {
+		c.sendHandshake(hsCertificate, []byte{0, 0, 0, 0}) // ctx len 0, list len 0
+		if c.Failed() {
 			return
 		}
 		snapshot3 := c.transcript
@@ -597,8 +520,8 @@ func (c *Conn) handleServerFinished(msg []byte) {
 	}
 
 	verify := Finished(c.clientHSSecret, thFin)
-	sendHandshake(c, hsFinished, verify[:])
-	if c.state == stateError {
+	c.sendHandshake(hsFinished, verify[:])
+	if c.Failed() {
 		return
 	}
 
@@ -623,14 +546,15 @@ func (c *Conn) handleServerFinished(msg []byte) {
 			c.fail(reason)
 			return
 		}
-		c.chainOk = true
+		c.peerAuthOk = true
 	} else {
 		if err := VerifyChain(c.chain, c.host, c.verifyNow, c.findRoot); err != nil {
 			c.fail(err.Error())
 			return
 		}
-		c.chainOk = true
+		c.peerAuthOk = true
 	}
 
 	c.state = stateEstablished
+	c.markEstablished()
 }

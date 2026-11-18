@@ -3,7 +3,7 @@ package tls13
 // buildClientHello writes the ClientHello body (everything after the
 // 4-byte handshake header) into w. Ported from tls.c's
 // build_client_hello.
-func buildClientHello(c *Conn, w *wireWriter) {
+func buildClientHello(c *ClientConn, w *wireWriter) {
 
 	w.u16(0x0303) // legacy_version, always TLS 1.2 here
 	w.bytes(c.clientRandom[:])

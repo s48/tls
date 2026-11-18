@@ -141,7 +141,7 @@ func listenAndServe(t *testing.T, cfg *tls.Config) (addr string, wg *sync.WaitGr
 // pumpClient reads from raw in chunkSize-sized pieces (0 means a
 // generous default) and feeds each piece to c, until c establishes,
 // fails, or closes, or a read fails (e.g. on timeout or EOF).
-func pumpClient(c *ourtls.Conn, raw net.Conn, chunkSize int) {
+func pumpClient(c *ourtls.ClientConn, raw net.Conn, chunkSize int) {
 	pumpUntil(c, raw, chunkSize, func() bool {
 		return c.Established() || c.Failed() || c.Closed()
 	})
@@ -149,7 +149,7 @@ func pumpClient(c *ourtls.Conn, raw net.Conn, chunkSize int) {
 
 // pumpUntil is pumpClient's general form: it keeps reading/feeding
 // until done reports true or a read fails.
-func pumpUntil(c *ourtls.Conn, raw net.Conn, chunkSize int, done func() bool) {
+func pumpUntil(c *ourtls.ClientConn, raw net.Conn, chunkSize int, done func() bool) {
 	size := chunkSize
 	if size <= 0 {
 		size = 4096
@@ -167,10 +167,10 @@ func pumpUntil(c *ourtls.Conn, raw net.Conn, chunkSize int, done func() bool) {
 	}
 }
 
-// dialClient dials addr and wraps the connection in a tls13.Conn
+// dialClient dials addr and wraps the connection in a tls13.ClientConn
 // whose send callback writes to that socket and whose data callback
 // appends to received.
-func dialClient(t *testing.T, addr, host string) (c *ourtls.Conn, raw net.Conn, received *bytes.Buffer) {
+func dialClient(t *testing.T, addr, host string) (c *ourtls.ClientConn, raw net.Conn, received *bytes.Buffer) {
 	t.Helper()
 	raw, err := net.Dial("tcp", addr)
 	if err != nil {
