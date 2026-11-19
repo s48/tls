@@ -220,14 +220,7 @@ func (s *ServerConnT) handleClientHello(body []byte) {
 
 	// An all-zero shared secret means a peer public key in the small
 	// subgroup.
-	allZero := true
-	for _, b := range shared {
-		if b != 0 {
-			allZero = false
-			break
-		}
-	}
-	if allZero {
+	if allZero(shared[:]) {
 		s.fail("tls13: bad client key share")
 		return
 	}
@@ -438,56 +431,12 @@ func (s *ServerConnT) handleClientFinished(msg []byte) {
 // Whether that's acceptable is handleClientFinished's call, which
 // enforces this server's "a client certificate is required" policy.
 func (s *ServerConnT) handleClientCertificate(body []byte) {
-	if len(body) < 1 {
-		s.fail("tls13: truncated Certificate")
+	chain, err := parseCertificateList(body)
+	if err != nil {
+		s.fail("tls13: " + err.Error())
 		return
 	}
-
-	at := 1 + int(body[0]) // certificate_request_context
-	if len(body) < at+3 {
-		s.fail("tls13: truncated Certificate")
-		return
-	}
-
-	listLen := int(body[at])<<16 | int(body[at+1])<<8 | int(body[at+2])
-	at += 3
-	listEnd := at + listLen
-	if len(body) < listEnd {
-		s.fail("tls13: bad certificate list length")
-		return
-	}
-
-	s.clientChain = nil
-
-	for at+3 <= listEnd {
-		clen := int(body[at])<<16 | int(body[at+1])<<8 | int(body[at+2])
-		at += 3
-		if listEnd < at+clen {
-			s.fail("tls13: bad certificate length")
-			return
-		}
-
-		if len(s.clientChain) < MaxChain {
-			s.clientChain = append(s.clientChain, body[at:at+clen])
-		} else {
-			// More certificates than a real chain ever has.
-			s.fail("tls13: client certificate chain too long")
-			return
-		}
-
-		at += clen
-
-		if listEnd < at+2 {
-			s.fail("tls13: truncated certificate entry")
-			return
-		}
-		extLen := int(body[at])<<8 | int(body[at+1])
-		at += 2 + extLen
-		if listEnd < at {
-			s.fail("tls13: bad certificate extensions")
-			return
-		}
-	}
+	s.clientChain = chain
 
 	if len(s.clientChain) == 0 {
 		// A compliant decline (see this function's header comment) --

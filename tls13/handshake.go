@@ -120,6 +120,19 @@ func (c *ClientConnT) processHandshakeMsg(hsType byte, body []byte, complete boo
 	}
 }
 
+// allZero reports whether every byte of b is zero -- an X25519 shared
+// secret is all-zero exactly when the peer's public key is in the
+// small subgroup, which both handleServerHello and
+// ServerConnT.handleClientHello must reject.
+func allZero(b []byte) bool {
+	for _, x := range b {
+		if x != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // handleServerHello ported from tls.c's handle_server_hello.
 func (c *ClientConnT) handleServerHello(msg []byte) {
 	r := newWireReader(msg)
@@ -211,14 +224,7 @@ func (c *ClientConnT) handleServerHello(msg []byte) {
 
 	// An all-zero shared secret means a peer public key in the small
 	// subgroup.
-	allZero := true
-	for _, b := range shared {
-		if b != 0 {
-			allZero = false
-			break
-		}
-	}
-	if allZero {
+	if allZero(shared[:]) {
 		c.fail("tls13: bad server key share")
 		return
 	}
@@ -243,63 +249,75 @@ func (c *ClientConnT) handleServerHello(msg []byte) {
 	c.state = stateWaitEncrypted
 }
 
-// handleCertificate parses the Certificate message (RFC 8446 section
-// 4.4.2) and records the chain as views into certBody -- which lives
-// as long as the connection, so nothing is copied. Ported from
-// handle_certificate.
-func (c *ClientConnT) handleCertificate(body []byte) {
+// parseCertificateList parses a Certificate message's body (RFC 8446
+// section 4.4.2) into its chain of raw DER certificates, leaf first.
+// Shared between the client parsing the server's Certificate and the
+// server parsing a client's (mTLS) -- the wire shape is identical.
+//
+// An empty return is not itself an error: whether an empty chain is
+// acceptable is the caller's call (a server allows it, as a
+// compliant decline of CertificateRequest; a client does not).
+func parseCertificateList(body []byte) ([][]byte, error) {
 	if len(body) < 1 {
-		c.fail("tls13: truncated Certificate")
-		return
+		return nil, errors.New("truncated Certificate")
 	}
 
 	at := 1 + int(body[0]) // certificate_request_context
 	if len(body) < at+3 {
-		c.fail("tls13: truncated Certificate")
-		return
+		return nil, errors.New("truncated Certificate")
 	}
 
 	listLen := int(body[at])<<16 | int(body[at+1])<<8 | int(body[at+2])
 	at += 3
 	listEnd := at + listLen
 	if len(body) < listEnd {
-		c.fail("tls13: bad certificate list length")
-		return
+		return nil, errors.New("bad certificate list length")
 	}
 
-	c.chain = nil
+	var chain [][]byte
 
 	for at+3 <= listEnd {
 		clen := int(body[at])<<16 | int(body[at+1])<<8 | int(body[at+2])
 		at += 3
 		if listEnd < at+clen {
-			c.fail("tls13: bad certificate length")
-			return
+			return nil, errors.New("bad certificate length")
 		}
 
-		if len(c.chain) < MaxChain {
-			c.chain = append(c.chain, body[at:at+clen])
+		if len(chain) < MaxChain {
+			chain = append(chain, body[at:at+clen])
 		} else {
 			// More certificates than a real chain ever has.
 			// Refusing beats silently ignoring the tail, since the
 			// ignored part might be the one that mattered.
-			c.fail("tls13: certificate chain too long")
-			return
+			return nil, errors.New("certificate chain too long")
 		}
 
 		at += clen
 
 		if listEnd < at+2 {
-			c.fail("tls13: truncated certificate entry")
-			return
+			return nil, errors.New("truncated certificate entry")
 		}
 		extLen := int(body[at])<<8 | int(body[at+1])
 		at += 2 + extLen
 		if listEnd < at {
-			c.fail("tls13: bad certificate extensions")
-			return
+			return nil, errors.New("bad certificate extensions")
 		}
 	}
+
+	return chain, nil
+}
+
+// handleCertificate parses the Certificate message (RFC 8446 section
+// 4.4.2) and records the chain as views into certBody -- which lives
+// as long as the connection, so nothing is copied. Ported from
+// handle_certificate.
+func (c *ClientConnT) handleCertificate(body []byte) {
+	chain, err := parseCertificateList(body)
+	if err != nil {
+		c.fail("tls13: " + err.Error())
+		return
+	}
+	c.chain = chain
 
 	if len(c.chain) == 0 {
 		c.fail("tls13: server sent an empty chain")
