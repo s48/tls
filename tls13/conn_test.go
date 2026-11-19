@@ -302,59 +302,8 @@ func TestUntrustedRootBlocksApplicationData(t *testing.T) {
 	wg.Wait()
 }
 
-// TestPinMode checks both outcomes of SetPin: a PinFuncT that accepts
-// is allowed to establish; one that rejects fails the connection.
-func TestPinMode(t *testing.T) {
-	cfg, _ := newSelfSignedServer(t)
-
-	run := func(t *testing.T, pin ourtls.PinFuncT, wantEstablished bool) {
-		addr, wg := listenAndServe(t, cfg)
-		c, raw, _ := dialClient(t, addr, "localhost")
-		c.SetPin(pin)
-
-		err := c.Start()
-		if err != nil {
-			t.Fatalf("Start: %v", err)
-		}
-
-		pumpClient(c, raw, 0)
-
-		if wantEstablished {
-			if c.Failed() {
-				t.Fatalf("expected success, got failure: %v", c.Err())
-			}
-			if !c.Established() {
-				t.Fatalf("expected established, got neither established nor failed")
-			}
-			c.Close()
-		} else {
-			if !c.Failed() {
-				t.Fatalf("expected failure, got established=%v", c.Established())
-			}
-		}
-		wg.Wait()
-	}
-
-	t.Run("accepting pin", func(t *testing.T) {
-		accept := func(host string, spki [32]byte) (bool, string) {
-			if host != "localhost" {
-				return false, "wrong host"
-			}
-			return true, ""
-		}
-		run(t, accept, true)
-	})
-
-	t.Run("rejecting pin", func(t *testing.T) {
-		reject := func(host string, spki [32]byte) (bool, string) {
-			return false, "pin does not match"
-		}
-		run(t, reject, false)
-	})
-}
-
-// TestStartRefusesWithoutAuthConfigured checks Start's guard: neither
-// SetVerify nor SetPin configured, or both, must refuse before
+// TestStartRefusesWithoutAuthConfigured checks Start's guard:
+// SetVerify must be called before Start, or it refuses before
 // sending anything.
 func TestStartRefusesWithoutAuthConfigured(t *testing.T) {
 	c := ourtls.New("localhost", func(d []byte) {
@@ -363,17 +312,6 @@ func TestStartRefusesWithoutAuthConfigured(t *testing.T) {
 
 	err := c.Start()
 	if err == nil {
-		t.Fatalf("expected Start to refuse with neither SetVerify nor SetPin configured")
-	}
-
-	c2 := ourtls.New("localhost", func(d []byte) {
-		t.Fatalf("must not send anything: %v", d)
-	}, func(d []byte) {})
-	c2.SetVerify(time.Now().Unix(), noRootFinder)
-	c2.SetPin(func(host string, spki [32]byte) (bool, string) { return true, "" })
-
-	err = c2.Start()
-	if err == nil {
-		t.Fatalf("expected Start to refuse with both SetVerify and SetPin configured")
+		t.Fatalf("expected Start to refuse without SetVerify configured")
 	}
 }

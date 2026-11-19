@@ -26,9 +26,9 @@
 //
 // The chain is verified (see verify.go in this package) and the
 // CertificateVerify signature is checked before the handshake is
-// allowed to complete. SetVerify or SetPin MUST be called -- exactly
-// one of them -- before Start; without that, Start refuses. There is
-// deliberately no way to run this with verification switched off.
+// allowed to complete. SetVerify MUST be called before Start; without
+// that, Start refuses. There is deliberately no way to run this with
+// verification switched off.
 //
 // -- what is not implemented --
 //
@@ -56,15 +56,6 @@ type SendFuncT func(data []byte)
 
 // DataFuncT is called with decrypted application data.
 type DataFuncT func(data []byte)
-
-// PinFuncT authenticates a server by TOFU pinning instead of a
-// certificate chain (for protocols like Gemini, where servers
-// typically present self-signed certificates). It is called once per
-// handshake, after CertificateVerify has already proved the peer
-// holds the leaf's private key, with the SHA-256 of the leaf's
-// SubjectPublicKeyInfo. It returns ok=true to accept, or ok=false and
-// an optional human-readable reason to refuse.
-type PinFuncT func(host string, spkiSHA256 [32]byte) (ok bool, reason string)
 
 type connStateT uint8
 
@@ -98,7 +89,6 @@ type ClientConnT struct {
 	// -- authentication configuration --
 	verifyNow int64
 	findRoot  RootFinderT
-	pinFunc   PinFuncT
 
 	// -- key exchange --
 	priv, pub               [32]byte
@@ -144,25 +134,18 @@ func New(host string, send SendFuncT, data DataFuncT) *ClientConnT {
 
 // SetVerify configures certificate-chain verification. now is Unix
 // seconds; 0 means the clock is not set, which chainverify treats as
-// a hard failure rather than license to skip date checks. Exactly one
-// of SetVerify and SetPin must be called before Start.
+// a hard failure rather than license to skip date checks. Must be
+// called before Start.
 func (c *ClientConnT) SetVerify(now int64, findRoot RootFinderT) {
 	c.verifyNow = now
 	c.findRoot = findRoot
 	c.findRootSet = findRoot != nil
 }
 
-// SetPin configures TOFU-pin authentication instead of a certificate
-// chain. Exactly one of SetVerify and SetPin must be called before
-// Start.
-func (c *ClientConnT) SetPin(pin PinFuncT) {
-	c.pinFunc = pin
-}
-
 // SetClientCert configures the certificate ClientConnT presents if the
 // server sends a CertificateRequest (mTLS) -- certDER leaf-first,
 // seed its Ed25519 private key. Optional, and unrelated to
-// SetVerify/SetPin, which authenticate the SERVER, not us.
+// SetVerify, which authenticates the SERVER, not us.
 func (c *ClientConnT) SetClientCert(certDER [][]byte, seed [32]byte) {
 	c.clientCertDER = certDER
 	c.clientCertSeed = seed
@@ -170,13 +153,10 @@ func (c *ClientConnT) SetClientCert(certDER [][]byte, seed [32]byte) {
 }
 
 // Start builds and sends the ClientHello. It refuses (returning an
-// error without sending anything) unless exactly one of SetVerify or
-// SetPin was called first.
+// error without sending anything) unless SetVerify was called first.
 func (c *ClientConnT) Start() error {
-	hasVerify := c.findRootSet
-	hasPin := c.pinFunc != nil
-	if hasVerify == hasPin {
-		return errors.New("tls13: exactly one of SetVerify or SetPin must be configured")
+	if !c.findRootSet {
+		return errors.New("tls13: SetVerify must be configured")
 	}
 
 	_, err := rand.Read(c.clientRandom[:])

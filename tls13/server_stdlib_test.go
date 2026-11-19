@@ -108,7 +108,7 @@ func TestServerAgainstStdlibClient(t *testing.T) {
 // certificate verification interoperates with a fully independent
 // implementation PRESENTING the cert, not just this repo's own client
 // (which is the only thing exercising the signing side in
-// serverconn_test.go's TestMTLSWithClientVerify/TestMTLSWithClientPin).
+// serverconn_test.go's TestMTLSWithClientVerify).
 func TestServerAgainstStdlibClientMTLS(t *testing.T) {
 	id, err := selfsigned.Generate("localhost", time.Now().Unix())
 	if err != nil {

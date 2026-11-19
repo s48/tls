@@ -475,8 +475,8 @@ func (c *ClientConnT) handleCertificateVerify(body []byte) {
 // application secrets, sends the client's flight (an empty
 // Certificate if one was requested, then Finished), switches to
 // application traffic keys, and ONLY THEN verifies the certificate
-// chain (or pin) -- with the client's Finished already on the wire,
-// so the server is not left waiting on a slow verification. Every
+// chain -- with the client's Finished already on the wire, so the
+// server is not left waiting on a slow verification. Every
 // step here is in the exact order tls.c's handle_server_finished
 // uses; see tls.c's own comment for why (the chain check used to run
 // before the client's Finished, and some real servers close an idle
@@ -588,29 +588,12 @@ func (c *ClientConnT) handleServerFinished(msg []byte) {
 
 	// NOW the chain, with our Finished already on the wire so the
 	// server is not waiting on us while this runs.
-	//
-	// Or, in pin mode, the leaf's public key against the pin.
-	// CertificateVerify has already proved the peer holds that key,
-	// so a matching pin is the same server as last time.
-	if c.pinFunc != nil {
-		fp := sha256.Sum256(c.leaf.SPKI)
-		ok, reason := c.pinFunc(c.host, fp)
-		if !ok {
-			if reason == "" {
-				reason = "tls13: certificate does not match its pin"
-			}
-			c.fail(reason)
-			return
-		}
-		c.peerAuthOk = true
-	} else {
-		err := VerifyChain(c.chain, c.host, c.verifyNow, c.findRoot)
-		if err != nil {
-			c.fail(err.Error())
-			return
-		}
-		c.peerAuthOk = true
+	err := VerifyChain(c.chain, c.host, c.verifyNow, c.findRoot)
+	if err != nil {
+		c.fail(err.Error())
+		return
 	}
+	c.peerAuthOk = true
 
 	c.state = stateEstablished
 	c.markEstablished()

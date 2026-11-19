@@ -75,21 +75,16 @@ func buildClientHello(c *ClientConnT, w *wireWriterT) {
 	}
 	w.patch16(at)
 
-	// ALPN, naming HTTP/1.1 explicitly -- but not in pin mode, which
-	// is for protocols like Gemini that define no ALPN value; a
-	// strict Gemini server answers no_application_protocol to an
-	// HTTP one.
-	if c.pinFunc == nil {
-		w.u16(extALPN)
-		at = w.len16()
-		{
-			l := w.len16()
-			w.u8(8)
-			w.string("http/1.1")
-			w.patch16(l)
-		}
-		w.patch16(at)
+	// ALPN, naming HTTP/1.1 explicitly.
+	w.u16(extALPN)
+	at = w.len16()
+	{
+		l := w.len16()
+		w.u8(8)
+		w.string("http/1.1")
+		w.patch16(l)
 	}
+	w.patch16(at)
 
 	w.u16(extKeyShare)
 	at = w.len16()

@@ -10,7 +10,6 @@ import (
 
 	"tls13/crypto/curve25519"
 	"tls13/crypto/ed25519"
-	"tls13/crypto/sha256"
 	"tls13/internal/x509"
 )
 
@@ -280,20 +279,9 @@ func (s *ServerConnT) handleClientHello(body []byte) {
 		return
 	}
 
-	// -- mTLS: ask for a client certificate, if configured to
-	// authenticate one. At most one of SetClientVerify/SetClientPin
-	// may be set; calling both is the one invalid configuration, and
-	// there is no Start() to reject it eagerly the way the client's
-	// own "exactly one of SetVerify/SetPin" check does, so it's
-	// caught here instead, where sending CertificateRequest is
-	// decided. --
-	hasClientVerify := s.clientFindRootSet
-	hasClientPin := s.clientPinFunc != nil
-	switch {
-	case hasClientVerify && hasClientPin:
-		s.fail("tls13: exactly one of SetClientVerify or SetClientPin may be configured")
-		return
-	case hasClientVerify || hasClientPin:
+	// -- mTLS: ask for a client certificate, if SetClientVerify was
+	// called to authenticate one. --
+	if s.clientFindRootSet {
 		s.wantClientCert = true
 		var crBodyArr [maxHSMsg]byte
 		w3 := newWireWriter(crBodyArr[:])
@@ -400,22 +388,10 @@ func (s *ServerConnT) handleClientFinished(msg []byte) {
 			s.fail("tls13: client did not present a certificate")
 			return
 		}
-		if s.clientPinFunc != nil {
-			fp := sha256.Sum256(s.clientLeaf.SPKI)
-			ok, reason := s.clientPinFunc(fp)
-			if !ok {
-				if reason == "" {
-					reason = "tls13: client certificate does not match its pin"
-				}
-				s.fail(reason)
-				return
-			}
-		} else {
-			err := VerifyClientChain(s.clientChain, s.clientVerifyNow, s.clientFindRoot)
-			if err != nil {
-				s.fail(err.Error())
-				return
-			}
+		err := VerifyClientChain(s.clientChain, s.clientVerifyNow, s.clientFindRoot)
+		if err != nil {
+			s.fail(err.Error())
+			return
 		}
 		s.peerAuthOk = true
 	}

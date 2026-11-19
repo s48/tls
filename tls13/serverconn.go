@@ -8,25 +8,17 @@
 // -- client certificates (mTLS), optional --
 //
 // ServerConnT only sends CertificateRequest, and only expects a client
-// Certificate/CertificateVerify in reply, when SetClientVerify or
-// SetClientPin has been called; see those two and handleClientHello.
-// Calling neither is the default and is fully backward compatible: no
-// CertificateRequest, no client cert, connCoreT's peerAuthOk set true
-// the moment the client's Finished verifies, exactly as before this
-// existed.
+// Certificate/CertificateVerify in reply, when SetClientVerify has
+// been called; see handleClientHello. Not calling it is the default
+// and is fully backward compatible: no CertificateRequest, no client
+// cert, connCoreT's peerAuthOk set true the moment the client's
+// Finished verifies, exactly as before this existed.
 package tls13
 
 import (
 	"tls13/crypto/sha256"
 	"tls13/internal/x509"
 )
-
-// ClientPinFuncT authenticates a client certificate by TOFU pinning
-// instead of a CA chain, mirroring PinFuncT's role on the other side.
-// Called once per handshake, after the client's CertificateVerify has
-// already proved it holds the leaf's private key, with the SHA-256 of
-// the leaf's SubjectPublicKeyInfo.
-type ClientPinFuncT func(spkiSHA256 [32]byte) (ok bool, reason string)
 
 type serverStateT uint8
 
@@ -56,13 +48,12 @@ type ServerConnT struct {
 	// generated fresh per connection in handleClientHello. --
 	priv, pub [32]byte
 
-	// -- mTLS (client certificate) configuration, both optional; see
-	// SetClientVerify/SetClientPin. wantClientCert is decided once,
-	// in handleClientHello, from whichever of these is set. --
+	// -- mTLS (client certificate) configuration, optional; see
+	// SetClientVerify. wantClientCert is decided once, in
+	// handleClientHello, from whether it was called. --
 	clientVerifyNow   int64
 	clientFindRoot    RootFinderT
 	clientFindRootSet bool
-	clientPinFunc     ClientPinFuncT
 	wantClientCert    bool
 
 	// -- the client's certificate chain, once requested -- mirrors
@@ -85,9 +76,9 @@ type ServerConnT struct {
 //
 // Unlike ClientConnT, there is no Start: a server never speaks first,
 // so the handshake begins the moment Feed delivers a ClientHello.
-// There is also no SetVerify/SetPin, since there is no client
-// certificate to authenticate yet -- the identity to present is
-// supplied here instead.
+// There is also no SetVerify, since there is no client certificate to
+// authenticate yet -- the identity to present is supplied here
+// instead.
 func NewServer(certDER [][]byte, seed [32]byte, send SendFuncT, data DataFuncT) *ServerConnT {
 	s := &ServerConnT{
 		certDER: certDER,
@@ -106,21 +97,12 @@ func NewServer(certDER [][]byte, seed [32]byte, send SendFuncT, data DataFuncT) 
 // SetClientVerify configures CA-chain verification of the client's
 // certificate (mTLS): once called, ServerConnT sends a
 // CertificateRequest and requires the client to present a certificate
-// that verifies. now is Unix seconds; see VerifyClientChain. At most
-// one of SetClientVerify and SetClientPin may be called; calling
-// neither (the default) requests no client certificate at all.
+// that verifies. now is Unix seconds; see VerifyClientChain. Not
+// calling it (the default) requests no client certificate at all.
 func (s *ServerConnT) SetClientVerify(now int64, findRoot RootFinderT) {
 	s.clientVerifyNow = now
 	s.clientFindRoot = findRoot
 	s.clientFindRootSet = findRoot != nil
-}
-
-// SetClientPin configures TOFU-pin authentication of the client's
-// certificate (mTLS) instead of a CA chain. At most one of
-// SetClientVerify and SetClientPin may be called; calling neither
-// (the default) requests no client certificate at all.
-func (s *ServerConnT) SetClientPin(pin ClientPinFuncT) {
-	s.clientPinFunc = pin
 }
 
 // Feed delivers ciphertext (or plaintext, before encryption starts)
