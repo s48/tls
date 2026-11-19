@@ -1,10 +1,11 @@
 // Command smoketest is the Go equivalent of scripts/smoketest.sh: it
-// builds cmd/tlsserver and cmd/tlsclient, runs the server against a
-// self-signed identity it generates fresh at startup, and points the
-// client at it with -pin (there is no CA to chain to, so SetVerify
-// can't be used here -- see cmd/tlsclient's -pin flag). Confirms a
-// real handshake and HTTP exchange over an actual OS socket, not just
-// in-process tests.
+// builds cmd/tlsserver and cmd/tlsclient, runs the server with its
+// own certificate and a CA that verifies the client's, and runs the
+// client the same way for the server's -- full mutual TLS over the
+// CA-based PKI certs/ holds (see cmd/gencerts). Confirms a real
+// handshake and HTTP exchange over an actual OS socket, not just
+// in-process tests. Must be run from the repo root, so that the
+// "certs/..." paths below resolve.
 package main
 
 import (
@@ -14,10 +15,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"regexp"
+	"strings"
 )
-
-const addr = "localhost:8543"
 
 func main() {
 	err := run()
@@ -29,6 +28,10 @@ func main() {
 }
 
 func run() error {
+	if _, err := os.Stat("certs/server.pem"); err != nil {
+		return fmt.Errorf("certs/ not found; run `go run ./cmd/gencerts` first: %w", err)
+	}
+
 	tmp, err := os.MkdirTemp("", "tls13-smoketest")
 	if err != nil {
 		return err
@@ -47,7 +50,10 @@ func run() error {
 		return fmt.Errorf("build tlsclient: %w\n%s", err, out)
 	}
 
-	server := exec.Command(serverBin, "8543", "localhost")
+	server := exec.Command(serverBin,
+		"-cert", "certs/server.pem", "-key", "certs/server.key",
+		"-ca", "certs/ca-client.pem",
+		"8543")
 	serverOut, err := server.StdoutPipe()
 	if err != nil {
 		return err
@@ -62,16 +68,19 @@ func run() error {
 		server.Wait()
 	}()
 
-	// The server prints its listening address and fingerprint only
-	// AFTER net.Listen succeeds, so reading this line off its stdout
-	// is itself the readiness check -- no sleep-and-hope needed.
-	fp, err := readFingerprint(serverOut)
+	// The server prints its listening address only AFTER net.Listen
+	// succeeds, so reading this line off its stdout is itself the
+	// readiness check -- no sleep-and-hope needed.
+	err = waitListening(serverOut)
 	if err != nil {
-		return fmt.Errorf("read server fingerprint: %w", err)
+		return fmt.Errorf("wait for tlsserver: %w", err)
 	}
 
 	var clientOut bytes.Buffer
-	client := exec.Command(clientBin, "-pin", fp, "localhost", "8543", "/")
+	client := exec.Command(clientBin,
+		"-ca", "certs/ca-server.pem",
+		"-cert", "certs/client.pem", "-key", "certs/client.key",
+		"localhost", "8543", "/")
 	client.Stdout = io.MultiWriter(os.Stdout, &clientOut)
 	client.Stderr = os.Stderr
 	err = client.Run()
@@ -86,21 +95,18 @@ func run() error {
 	return nil
 }
 
-var fingerprintLine = regexp.MustCompile(`clients\): ([0-9a-f]{64})`)
-
-// readFingerprint scans r (the server's stdout) for the SPKI
-// SHA-256 fingerprint line cmd/tlsserver prints on startup.
-func readFingerprint(r io.Reader) (string, error) {
+// waitListening scans r (the server's stdout) for the "listening on"
+// line cmd/tlsserver prints once net.Listen succeeds.
+func waitListening(r io.Reader) error {
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
-		m := fingerprintLine.FindStringSubmatch(sc.Text())
-		if m != nil {
-			return m[1], nil
+		if strings.HasPrefix(sc.Text(), "listening on") {
+			return nil
 		}
 	}
 	err := sc.Err()
 	if err != nil {
-		return "", err
+		return err
 	}
-	return "", fmt.Errorf("server exited before printing a fingerprint")
+	return fmt.Errorf("server exited before printing its listening address")
 }

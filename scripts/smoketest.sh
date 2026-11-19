@@ -1,13 +1,18 @@
 #!/bin/sh
 # Manual end-to-end smoke test: builds cmd/tlsserver and cmd/tlsclient,
-# runs the server against a self-signed identity it generates fresh at
-# startup, and points the client at it with -pin (there is no CA to
-# chain to, so SetVerify can't be used here -- see cmd/tlsclient's -pin
-# flag). Confirms a real handshake and HTTP exchange over an actual OS
+# runs the server with its own certificate and a CA that verifies the
+# client's, and runs the client the same way for the server's -- full
+# mutual TLS over the CA-based PKI certs/ holds (see cmd/gencerts).
+# Confirms a real handshake and HTTP exchange over an actual OS
 # socket, not just in-process tests.
 set -e
 
 cd "$(dirname "$0")/.."
+
+if [ ! -f certs/server.pem ]; then
+	echo "certs/ not found; run 'go run ./cmd/gencerts' first" >&2
+	exit 1
+fi
 
 SERVER_BIN=$(mktemp)
 CLIENT_BIN=$(mktemp)
@@ -27,15 +32,15 @@ trap cleanup EXIT
 go build -o "$SERVER_BIN" ./cmd/tlsserver
 go build -o "$CLIENT_BIN" ./cmd/tlsclient
 
-"$SERVER_BIN" 8543 localhost >"$SERVER_LOG" 2>&1 &
+"$SERVER_BIN" -cert certs/server.pem -key certs/server.key -ca certs/ca-client.pem 8543 \
+	>"$SERVER_LOG" 2>&1 &
 SERVER_PID=$!
 sleep 0.5
 
-FP=$(sed -n 's/.*clients): //p' "$SERVER_LOG")
-if [ ${#FP} -ne 64 ]; then
-	echo "could not read server fingerprint from $SERVER_LOG:" >&2
+if ! grep -q '^listening on' "$SERVER_LOG"; then
+	echo "server did not report listening in $SERVER_LOG:" >&2
 	cat "$SERVER_LOG" >&2
 	exit 1
 fi
 
-"$CLIENT_BIN" -pin "$FP" localhost 8543 /
+"$CLIENT_BIN" -ca certs/ca-server.pem -cert certs/client.pem -key certs/client.key localhost 8543 /

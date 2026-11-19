@@ -239,3 +239,81 @@ func BuildSelfSignedEd25519(host string, pub [32]byte, seed [32]byte, serial []b
 
 	return cert, nil
 }
+
+// BuildSignedEd25519 assembles and signs a minimal X.509v3 END-ENTITY
+// certificate for cn's Ed25519 public key (pub), issued by issuerSubject
+// (the issuing CA's own encoded Subject, as that CA's own parsed
+// *CertificateT has it -- not reconstructed, so Issuer/Subject compare
+// byte for byte, as IssuedBy requires) and signed with issuerSeed, that
+// CA's private key.
+//
+// Unlike BuildSelfSignedEd25519, issuer and subject differ, and the
+// result is not itself a CA: basicConstraints cA is false, and
+// keyUsage is digitalSignature only (no keyCertSign) -- a leaf meant
+// to be verified against a separately trusted root, not used as its
+// own trust anchor.
+func BuildSignedEd25519(cn string, pub [32]byte, issuerSubject []byte, issuerSeed [32]byte, serial []byte, notBefore, notAfter int64) ([]byte, error) {
+	version := EncodeCtx(0, EncodeInteger([]byte{2})) // v3
+
+	sigAlgID := EncodeSequence(EncodeOID(oidEd25519)) // no parameters, per RFC 8410
+
+	subject := EncodeSequence(EncodeSet(EncodeSequence(
+		EncodeOID(oidCN),
+		EncodeTLV(TagUTF8String, []byte(cn)),
+	)))
+
+	validity := EncodeSequence(EncodeUTCTime(notBefore), EncodeUTCTime(notAfter))
+
+	spki := EncodeSequence(
+		EncodeSequence(EncodeOID(oidEd25519)),
+		EncodeBitString(pub[:], 0),
+	)
+
+	basicConstraintsValue := EncodeSequence(EncodeBoolean(false)) // not a CA
+	basicConstraintsExt := EncodeSequence(
+		EncodeOID(oidBasicConstraints),
+		EncodeBoolean(true), // critical
+		EncodeTLV(TagOctetString, basicConstraintsValue),
+	)
+
+	// digitalSignature only (bit 0, mask 0x80 of byte 0 -- see
+	// parse.go's own comment on keyUsage's bit order): this
+	// certificate authenticates a TLS handshake, not other
+	// certificates.
+	keyUsageValue := EncodeBitString([]byte{0x80}, 7)
+	keyUsageExt := EncodeSequence(
+		EncodeOID(oidKeyUsage),
+		EncodeBoolean(true), // critical
+		EncodeTLV(TagOctetString, keyUsageValue),
+	)
+
+	sanValue := EncodeSequence(EncodeCtxPrimitive(2, []byte(cn))) // [2] dNSName
+	sanExt := EncodeSequence(
+		EncodeOID(oidSubjectAltName),
+		// not critical: no BOOLEAN field
+		EncodeTLV(TagOctetString, sanValue),
+	)
+
+	extensions := EncodeCtx(3, EncodeSequence(basicConstraintsExt, keyUsageExt, sanExt))
+
+	tbs := EncodeSequence(
+		version,
+		EncodeInteger(serial),
+		sigAlgID,
+		issuerSubject, // issuer: the CA's own encoded Subject, verbatim
+		validity,
+		subject,
+		spki,
+		extensions,
+	)
+
+	sig := ed25519.Sign(issuerSeed, tbs)
+
+	cert := EncodeSequence(
+		tbs,
+		sigAlgID, // outer signatureAlgorithm, identical to the inner one
+		EncodeBitString(sig[:], 0),
+	)
+
+	return cert, nil
+}

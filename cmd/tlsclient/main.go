@@ -2,10 +2,14 @@
 // the handshake, sends a bare HTTP/1.1 GET, and prints whatever the
 // server sends back. It is fresh code -- not a port of web.c's
 // browser/HTTP glue -- wiring the tls13 package to a real net.Conn.
+//
+// Run `go run ./cmd/gencerts` first to create certs/ca-server.pem
+// (and, to present a client certificate, certs/client.{pem,key}) --
+// see that command's own header comment for how the whole PKI is
+// made.
 package main
 
 import (
-	"encoding/hex"
 	"flag"
 	"fmt"
 	"io"
@@ -13,32 +17,29 @@ import (
 	"os"
 	"time"
 
-	"tls13/crypto/sha256"
+	"tls13/internal/pemfile"
 	"tls13/internal/rootstore"
-	"tls13/internal/selfsigned"
-	"tls13/internal/x509"
 	"tls13/tls13"
 )
 
-// pin lets this CLI exercise SetPin instead of SetVerify, for a
-// self-signed/test server with no root-store path to trust yet (e.g.
-// cmd/tlsserver, which prints its own SPKI SHA-256 fingerprint on
-// startup for exactly this).
-var pin = flag.String("pin", "", "expected SPKI SHA-256 fingerprint (hex); use SetPin instead of SetVerify")
-
-// clientcert presents a fresh self-signed Ed25519 client identity if
-// the server sends a CertificateRequest (mTLS) -- the client-side
-// mirror of cmd/tlsserver's own -client-pin, which is what a human
-// would point at the fingerprint this prints.
-var clientcert = flag.Bool("clientcert", false, "present a fresh self-signed client certificate if asked (mTLS)")
+var (
+	caPath   = flag.String("ca", "", "CA certificate (PEM) trusted to verify the server's certificate")
+	certPath = flag.String("cert", "", "this client's certificate (PEM), presented if the server asks (mTLS)")
+	keyPath  = flag.String("key", "", "this client's private key (32-byte raw Ed25519 seed); required with -cert")
+)
 
 func main() {
 	flag.Parse()
 	args := flag.Args()
-	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: %s [-pin <hex>] [-clientcert] <host> [port] [path]\n", os.Args[0])
+	if len(args) < 1 || *caPath == "" {
+		fmt.Fprintf(os.Stderr, "usage: %s -ca <pem> [-cert <pem> -key <key>] <host> [port] [path]\n", os.Args[0])
 		os.Exit(1)
 	}
+	if (*certPath == "") != (*keyPath == "") {
+		fmt.Fprintf(os.Stderr, "-cert and -key must be given together\n")
+		os.Exit(1)
+	}
+
 	host := args[0]
 	port := "443"
 	if 2 <= len(args) {
@@ -47,6 +48,17 @@ func main() {
 	path := "/"
 	if 3 <= len(args) {
 		path = args[2]
+	}
+
+	caPEM, err := os.ReadFile(*caPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "read ca: %v\n", err)
+		os.Exit(1)
+	}
+	serverCA, err := rootstore.Load(caPEM)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "load ca: %v\n", err)
+		os.Exit(1)
 	}
 
 	raw, err := net.Dial("tcp", net.JoinHostPort(host, port))
@@ -68,37 +80,20 @@ func main() {
 	}
 
 	conn := tls13.New(host, send, data)
-	if *pin != "" {
-		want, err := hex.DecodeString(*pin)
-		if err != nil || len(want) != 32 {
-			fmt.Fprintf(os.Stderr, "-pin: want a 32-byte hex SHA-256 fingerprint\n")
-			os.Exit(1)
-		}
-		var wantFP [32]byte
-		copy(wantFP[:], want)
-		conn.SetPin(func(host string, spki [32]byte) (bool, string) {
-			if spki == wantFP {
-				return true, ""
-			}
-			return false, "SPKI fingerprint does not match -pin"
-		})
-	} else {
-		conn.SetVerify(time.Now().Unix(), rootstore.Default().Find)
-	}
+	conn.SetVerify(time.Now().Unix(), serverCA.Find)
 
-	if *clientcert {
-		identity, err := selfsigned.Generate("tlsclient", time.Now().Unix())
+	if *certPath != "" {
+		certDER, err := pemfile.LoadCert(*certPath)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "generate client identity: %v\n", err)
+			fmt.Fprintf(os.Stderr, "load cert: %v\n", err)
 			os.Exit(1)
 		}
-		leaf, err := x509.Parse(identity.CertDER)
+		seed, err := pemfile.LoadKey(*keyPath)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "parse generated client certificate: %v\n", err)
+			fmt.Fprintf(os.Stderr, "load key: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Fprintf(os.Stderr, "client SPKI SHA-256 (for -client-pin): %x\n", sha256.Sum256(leaf.SPKI))
-		conn.SetClientCert([][]byte{identity.CertDER}, identity.Seed)
+		conn.SetClientCert([][]byte{certDER}, seed)
 	}
 
 	err = conn.Start()

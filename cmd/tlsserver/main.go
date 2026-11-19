@@ -1,66 +1,70 @@
-// Command tlsserver is a minimal TLS 1.3 server: it generates a
-// fresh self-signed Ed25519 identity, listens, and answers every
+// Command tlsserver is a minimal TLS 1.3 server: it loads a
+// certificate and key from disk, listens, and answers every
 // connection's application data with one fixed HTTP/1.1 response. It
 // is fresh code -- not a port of anything in zeitlos, which has no
 // server -- wiring the tls13 package's ServerConnT to real net.Conns.
+//
+// Run `go run ./cmd/gencerts` first to create certs/server.{pem,key}
+// (and, to require a client certificate, certs/ca-client.pem) -- see
+// that command's own header comment for how the whole PKI is made.
 package main
 
 import (
-	"encoding/hex"
 	"flag"
 	"fmt"
 	"net"
 	"os"
 	"time"
 
-	"tls13/crypto/sha256"
-	"tls13/internal/selfsigned"
-	"tls13/internal/x509"
+	"tls13/internal/pemfile"
+	"tls13/internal/rootstore"
 	"tls13/tls13"
 )
 
-// clientPin enables mTLS: if set, the server sends a
-// CertificateRequest and requires the client's certificate to match
-// this fingerprint, via SetClientPin -- the server-side mirror of
-// cmd/tlsclient's own -pin.
-var clientPin = flag.String("client-pin", "", "require this client SPKI SHA-256 fingerprint (hex); enables mTLS")
+var (
+	certPath = flag.String("cert", "", "this server's certificate (PEM)")
+	keyPath  = flag.String("key", "", "this server's private key (32-byte raw Ed25519 seed)")
+	caPath   = flag.String("ca", "", "CA certificate (PEM) trusted to verify a client certificate; enables mTLS")
+)
 
 func main() {
 	flag.Parse()
 	args := flag.Args()
 
-	var wantClientFP [32]byte
-	requireClientCert := false
-	if *clientPin != "" {
-		want, err := hex.DecodeString(*clientPin)
-		if err != nil || len(want) != 32 {
-			fmt.Fprintf(os.Stderr, "-client-pin: want a 32-byte hex SHA-256 fingerprint\n")
+	if *certPath == "" || *keyPath == "" {
+		fmt.Fprintf(os.Stderr, "usage: %s -cert <pem> -key <key> [-ca <pem>] [port]\n", os.Args[0])
+		os.Exit(1)
+	}
+
+	certDER, err := pemfile.LoadCert(*certPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "load cert: %v\n", err)
+		os.Exit(1)
+	}
+	seed, err := pemfile.LoadKey(*keyPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "load key: %v\n", err)
+		os.Exit(1)
+	}
+
+	var clientCAs *rootstore.StoreT
+	if *caPath != "" {
+		caPEM, err := os.ReadFile(*caPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "read ca: %v\n", err)
 			os.Exit(1)
 		}
-		copy(wantClientFP[:], want)
-		requireClientCert = true
+		clientCAs, err = rootstore.Load(caPEM)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "load ca: %v\n", err)
+			os.Exit(1)
+		}
 	}
 
 	port := "8443"
 	if 1 <= len(args) {
 		port = args[0]
 	}
-	host := "localhost"
-	if 2 <= len(args) {
-		host = args[1]
-	}
-
-	identity, err := selfsigned.Generate(host, time.Now().Unix())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "generate identity: %v\n", err)
-		os.Exit(1)
-	}
-	leaf, err := x509.Parse(identity.CertDER)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "parse generated certificate: %v\n", err)
-		os.Exit(1)
-	}
-	fingerprint := sha256.Sum256(leaf.SPKI)
 
 	ln, err := net.Listen("tcp", net.JoinHostPort("", port))
 	if err != nil {
@@ -69,10 +73,9 @@ func main() {
 	}
 	defer ln.Close()
 
-	fmt.Printf("listening on %s for %s\n", ln.Addr(), host)
-	fmt.Printf("SPKI SHA-256 (for pin-mode clients): %x\n", fingerprint)
-	if requireClientCert {
-		fmt.Printf("requiring client certificate pinned to: %x\n", wantClientFP)
+	fmt.Printf("listening on %s\n", ln.Addr())
+	if clientCAs != nil {
+		fmt.Printf("requiring a client certificate, verified against %s\n", *caPath)
 	}
 
 	for {
@@ -81,11 +84,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "accept: %v\n", err)
 			os.Exit(1)
 		}
-		go serve(raw, identity, requireClientCert, wantClientFP)
+		go serve(raw, certDER, seed, clientCAs)
 	}
 }
 
-func serve(raw net.Conn, identity *selfsigned.IdentityT, requireClientCert bool, wantClientFP [32]byte) {
+func serve(raw net.Conn, certDER []byte, seed [32]byte, clientCAs *rootstore.StoreT) {
 	defer raw.Close()
 
 	var sendErr error
@@ -116,14 +119,9 @@ func serve(raw net.Conn, identity *selfsigned.IdentityT, requireClientCert bool,
 		conn.Close()
 	}
 
-	conn = tls13.NewServer([][]byte{identity.CertDER}, identity.Seed, send, data)
-	if requireClientCert {
-		conn.SetClientPin(func(spki [32]byte) (bool, string) {
-			if spki == wantClientFP {
-				return true, ""
-			}
-			return false, "client SPKI fingerprint does not match -client-pin"
-		})
+	conn = tls13.NewServer([][]byte{certDER}, seed, send, data)
+	if clientCAs != nil {
+		conn.SetClientVerify(time.Now().Unix(), clientCAs.Find)
 	}
 
 	buf := make([]byte, 4096)
