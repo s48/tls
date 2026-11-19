@@ -43,8 +43,10 @@ func TestRangeChecks(t *testing.T) {
 	nb := cv.bytes
 
 	zero := make([]byte, nb)
-	nBytes := make([]byte, nb)
-	cv.n.FillBytes(nBytes)
+	nBytes, err := cv.n.Bytes(nb)
+	if err != nil {
+		t.Fatalf("cv.n.Bytes(%d): %v", nb, err)
+	}
 
 	cases := []struct {
 		name string

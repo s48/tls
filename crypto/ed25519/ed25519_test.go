@@ -5,8 +5,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
-	"math/big"
 	"testing"
+
+	"tls13/crypto/bignum"
 )
 
 func hb(t *testing.T, s string) []byte {
@@ -152,8 +153,8 @@ func TestMalleability(t *testing.T) {
 	}
 
 	// S is sig[32:64], little-endian. Add L to it.
-	s := leBytesToBig(sig[32:64])
-	sum := bigToLE32(new(big.Int).Add(s, scalarL))
+	s := leBytesToInt(sig[32:64])
+	sum := intToLE32(bignum.Add(s, scalarL))
 
 	mutated := append([]byte{}, sig...)
 	copy(mutated[32:], sum[:])

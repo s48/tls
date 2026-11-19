@@ -1,20 +1,21 @@
-// Package bignum implements just enough big-integer arithmetic to verify
-// an RSA signature: modular exponentiation with a small public exponent,
-// and nothing else. It is a Go port of bignum.c from the zeitlos project
-// (sw/apps/web/bignum.c).
+// Package bignum implements big-integer arithmetic for this project's
+// two uses of it: verifying an RSA signature (this file -- modular
+// exponentiation with a small public exponent, a Go port of
+// bignum.c from the zeitlos project, sw/apps/web/bignum.c), and the
+// naive elliptic-curve packages' field/scalar arithmetic (arith.go --
+// general add/subtract/multiply/reduce, built without division or
+// GCD, which is what lets this stay in that original Go port's
+// spirit despite growing well past verifying one RSA signature).
 //
-// Deliberately not a general bignum library: no division, no GCD, no
-// primality testing, no signing. Every one of those is needed to create
-// keys or signatures and none of them is needed to check one.
-//
-// Deliberately not constant time: everything this touches during RSA
-// signature verification is PUBLIC -- a public modulus, a public exponent,
-// a signature that arrived over the wire, and a hash of data the attacker
-// already has. There is no secret to leak here, so constant-time discipline
-// buys nothing. That is a claim about this specific use, not about RSA in
-// general: the moment anything here is pointed at a private exponent, it
-// becomes wrong. ModExp requires an odd modulus and documents that rather
-// than growing a "private" flag.
+// Deliberately not constant time: everything bignum.go touches during
+// RSA signature verification is PUBLIC -- a public modulus, a public
+// exponent, a signature that arrived over the wire, and a hash of
+// data the attacker already has. There is no secret to leak here, so
+// constant-time discipline buys nothing. ModExp requires an odd
+// modulus and documents that rather than growing a "private" flag.
+// arith.go's functions make the same non-constant-time trade for a
+// different, explicitly accepted reason -- see its own header
+// comment.
 //
 // Uses Montgomery reduction (CIOS, interleaved multiply-and-reduce) because
 // division is the expensive part of modular exponentiation and Montgomery

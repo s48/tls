@@ -4,8 +4,8 @@
 // peer's certificate carries an Ed25519 key.
 //
 // This is the "naive" implementation: affine twisted-Edwards
-// coordinates, math/big for every field operation (including a
-// Tonelli-Shanks ModSqrt to decode a compressed point, in place of a
+// coordinates, crypto/bignum for every field operation (including a
+// closed-form square root for this specific prime, in place of a
 // fixed invsqrt exponentiation chain), and no precomputed window
 // tables -- kept deliberately small rather than fast. The extended-
 // coordinate, windowed-table port of Monocypher's implementation that
@@ -13,7 +13,7 @@
 // are preserved on the fast_crypto branch.
 //
 // Sign and PublicKey multiply the base point by secret scalars (the
-// derived private scalar and the per-signature nonce). math/big's
+// derived private scalar and the per-signature nonce). bignum's
 // operations are not constant-time, and this package's scalar
 // multiplication branches on the scalar's bits directly -- a
 // deliberate, accepted trade of resistance to private-key timing
@@ -23,46 +23,88 @@
 package ed25519
 
 import (
-	"math/big"
-
+	"tls13/crypto/bignum"
 	"tls13/crypto/sha512"
 )
 
-var p25519 = func() *big.Int {
-	p := new(big.Int).Lsh(big.NewInt(1), 255)
-	return p.Sub(p, big.NewInt(19))
-}()
+// p25519 is 2^255-19, the same field prime curve25519 uses --
+// duplicated here, not imported, per this package's existing
+// precedent of not sharing code with curve25519 (see field.go's
+// original header comment).
+var p25519 = bignum.FromLimbs([]uint32{
+	0xFFFFFFED, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF,
+	0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0x7FFFFFFF,
+})
 
 // scalarL is L, the order of the base point's prime-order subgroup
 // (RFC 8032 section 5.1): 2^252 + 27742317777372353535851937790883648493.
-var scalarL = func() *big.Int {
-	c, _ := new(big.Int).SetString("27742317777372353535851937790883648493", 10)
-	l := new(big.Int).Lsh(big.NewInt(1), 252)
-	return l.Add(l, c)
-}()
+var scalarL = bignum.FromLimbs([]uint32{
+	0x5CF5D3ED, 0x5812631A, 0xA2F79CD6, 0x14DEF9DE,
+	0x00000000, 0x00000000, 0x00000000, 0x10000000,
+})
+
+// The standard Ed25519 base point (RFC 8032 section 5.1).
+var baseX = bignum.FromLimbs([]uint32{
+	0x8F25D51A, 0xC9562D60, 0x9525A7B2, 0x692CC760,
+	0xFDD6DC5C, 0xC0A4E231, 0xCD6E53FE, 0x216936D3,
+})
+var baseY = bignum.FromLimbs([]uint32{
+	0x66666658, 0x66666666, 0x66666666, 0x66666666,
+	0x66666666, 0x66666666, 0x66666666, 0x66666666,
+})
 
 // curveD is the twisted-Edwards curve constant d = -121665/121666 mod
 // p, derived rather than transcribed as a 77-digit literal.
-var curveD = func() *big.Int {
-	num := new(big.Int).Sub(p25519, big.NewInt(121665))
-	den := new(big.Int).ModInverse(big.NewInt(121666), p25519)
-	return new(big.Int).Mod(new(big.Int).Mul(num, den), p25519)
+var curveD = func() bignum.IntT {
+	num := bignum.Sub(p25519, bignum.FromUint64(121665))
+	den, _ := bignum.ModInverse(bignum.FromUint64(121666), p25519) // can't fail: 121666 mod p25519 != 0
+	return bignum.MulMod(num, den, p25519)
 }()
 
-// The standard Ed25519 base point (RFC 8032 section 5.1).
-var baseX, baseY = func() (*big.Int, *big.Int) {
-	x, _ := new(big.Int).SetString(
-		"15112221349535400772501151409588531511454012693041857206046113283949847762202", 10)
-	y, _ := new(big.Int).SetString(
-		"46316835694926478169428394003475163141307993866256225615783033603165251855960", 10)
-	return x, y
+// twoTo returns 2^n as an IntT, by repeated doubling -- used below to
+// derive exponents from p25519 without transcribing them as separate
+// magic numbers.
+func twoTo(n int) bignum.IntT {
+	v := bignum.FromUint64(1)
+	for i := 0; i < n; i++ {
+		v = bignum.Add(v, v)
+	}
+	return v
+}
+
+// sqrtCandidateExp is (p+3)/8 = 2^252-2: curve25519's prime is ≡5
+// (mod 8), which is what lets a square root be computed with one
+// fixed exponent instead of the general Tonelli-Shanks algorithm
+// (RFC 8032 section 5.1.3).
+var sqrtCandidateExp = bignum.Sub(twoTo(252), bignum.FromUint64(2))
+
+// sqrtMinus1 is a square root of -1 mod p25519 (2^((p-1)/4) mod p,
+// (p-1)/4 = 2^253-5), used to correct a sqrt candidate's sign when the
+// first guess is wrong (RFC 8032 section 5.1.3).
+var sqrtMinus1 = func() bignum.IntT {
+	exp := bignum.Sub(twoTo(253), bignum.FromUint64(5))
+	v, _ := bignum.ModExp(bignum.FromUint64(2), exp, p25519) // can't fail: 2 < p25519, p25519 prime
+	return v
 }()
 
-type pointT struct{ x, y *big.Int }
+// sqrtMod5Mod8 computes a square root of a mod p25519, using the
+// closed-form recipe valid for any prime ≡5 (mod 8): a candidate
+// a^((p+3)/8) is right up to sign, corrected (if needed) by
+// multiplying by sqrtMinus1 (RFC 8032 section 5.1.3). Reports false
+// if a is not a square at all.
+func sqrtMod5Mod8(a bignum.IntT) (bignum.IntT, bool) {
+	cand, _ := bignum.ModExp(a, sqrtCandidateExp, p25519) // can't fail: a < p25519, checked by every caller
+	if bignum.MulMod(cand, cand, p25519).Cmp(a) == 0 {
+		return cand, true
+	}
+	cand2 := bignum.MulMod(cand, sqrtMinus1, p25519)
+	if bignum.MulMod(cand2, cand2, p25519).Cmp(a) == 0 {
+		return cand2, true
+	}
+	return bignum.IntT{}, false
+}
 
-func mulMod(a, b *big.Int) *big.Int { return new(big.Int).Mod(new(big.Int).Mul(a, b), p25519) }
-func addMod(a, b *big.Int) *big.Int { return new(big.Int).Mod(new(big.Int).Add(a, b), p25519) }
-func subMod(a, b *big.Int) *big.Int { return new(big.Int).Mod(new(big.Int).Sub(a, b), p25519) }
+type pointT struct{ x, y bignum.IntT }
 
 // pointAdd adds two affine twisted-Edwards points with the complete
 // (Hisil et al.) addition law -- valid for doubling too, since
@@ -71,27 +113,31 @@ func subMod(a, b *big.Int) *big.Int { return new(big.Int).Mod(new(big.Int).Sub(a
 // two denominators: exactly what extended coordinates exist to avoid
 // paying.
 func pointAdd(p1, p2 pointT) pointT {
-	x1y2 := mulMod(p1.x, p2.y)
-	y1x2 := mulMod(p1.y, p2.x)
-	y1y2 := mulMod(p1.y, p2.y)
-	x1x2 := mulMod(p1.x, p2.x)
-	dxxyy := mulMod(curveD, mulMod(x1x2, y1y2))
+	x1y2 := bignum.MulMod(p1.x, p2.y, p25519)
+	y1x2 := bignum.MulMod(p1.y, p2.x, p25519)
+	y1y2 := bignum.MulMod(p1.y, p2.y, p25519)
+	x1x2 := bignum.MulMod(p1.x, p2.x, p25519)
+	dxxyy := bignum.MulMod(curveD, bignum.MulMod(x1x2, y1y2, p25519), p25519)
 
-	xNum := addMod(x1y2, y1x2)
-	xDen := addMod(big.NewInt(1), dxxyy)
-	x3 := mulMod(xNum, new(big.Int).ModInverse(xDen, p25519))
+	xNum := bignum.ModAdd(x1y2, y1x2, p25519)
+	xDen := bignum.ModAdd(bignum.FromUint64(1), dxxyy, p25519)
+	// Can't fail: d is not a square mod p, so 1+d*x1*x2*y1*y2 never
+	// vanishes for two points actually on the curve.
+	xDenInv, _ := bignum.ModInverse(xDen, p25519)
+	x3 := bignum.MulMod(xNum, xDenInv, p25519)
 
-	yNum := addMod(y1y2, x1x2) // curve parameter a == -1
-	yDen := subMod(big.NewInt(1), dxxyy)
-	y3 := mulMod(yNum, new(big.Int).ModInverse(yDen, p25519))
+	yNum := bignum.ModAdd(y1y2, x1x2, p25519) // curve parameter a == -1
+	yDen := bignum.ModSub(bignum.FromUint64(1), dxxyy, p25519)
+	yDenInv, _ := bignum.ModInverse(yDen, p25519) // can't fail, same reason as xDenInv
+	y3 := bignum.MulMod(yNum, yDenInv, p25519)
 
 	return pointT{x3, y3}
 }
 
 // scalarMult is a plain left-to-right double-and-add.
-func scalarMult(k *big.Int, p pointT) pointT {
-	result := pointT{big.NewInt(0), big.NewInt(1)} // the identity
-	for i := k.BitLen() - 1; 0 <= i; i-- {
+func scalarMult(k bignum.IntT, p pointT) pointT {
+	result := pointT{bignum.FromUint64(0), bignum.FromUint64(1)} // the identity
+	for i := k.Bits() - 1; 0 <= i; i-- {
 		result = pointAdd(result, result)
 		if k.Bit(i) == 1 {
 			result = pointAdd(result, p)
@@ -100,16 +146,17 @@ func scalarMult(k *big.Int, p pointT) pointT {
 	return result
 }
 
-func leBytesToBig(b []byte) *big.Int {
+func leBytesToInt(b []byte) bignum.IntT {
 	be := make([]byte, len(b))
 	for i, c := range b {
 		be[len(b)-1-i] = c
 	}
-	return new(big.Int).SetBytes(be)
+	v, _ := bignum.FromBytes(be) // can't fail: every caller passes 32 or 64 bytes
+	return v
 }
 
-func bigToLE32(v *big.Int) [32]byte {
-	be := v.Bytes()
+func intToLE32(v bignum.IntT) [32]byte {
+	be, _ := v.Bytes(32) // can't fail: every value here is < 2^255
 	var out [32]byte
 	for i, c := range be {
 		out[len(be)-1-i] = c
@@ -119,47 +166,46 @@ func bigToLE32(v *big.Int) [32]byte {
 
 // decodePoint decodes a 32-byte little-endian compressed point (RFC
 // 8032 section 5.1.3): the low 255 bits are y, the top bit is x's
-// parity. x is recovered via math/big's own ModSqrt (general
-// Tonelli-Shanks).
+// parity. x is recovered via sqrtMod5Mod8.
 func decodePoint(b []byte) (pointT, bool) {
 	if len(b) != 32 {
 		return pointT{}, false
 	}
 	var tmp [32]byte
 	copy(tmp[:], b)
-	signBit := uint(tmp[31] >> 7)
+	signBit := tmp[31] >> 7
 	tmp[31] &= 0x7F
 
-	y := leBytesToBig(tmp[:])
+	y := leBytesToInt(tmp[:])
 	if 0 <= y.Cmp(p25519) {
 		return pointT{}, false
 	}
 
-	y2 := mulMod(y, y)
-	num := subMod(y2, big.NewInt(1))
-	den := addMod(mulMod(curveD, y2), big.NewInt(1))
-	denInv := new(big.Int).ModInverse(den, p25519)
-	if denInv == nil {
+	y2 := bignum.MulMod(y, y, p25519)
+	num := bignum.ModSub(y2, bignum.FromUint64(1), p25519)
+	den := bignum.ModAdd(bignum.MulMod(curveD, y2, p25519), bignum.FromUint64(1), p25519)
+	if den.IsZero() {
 		return pointT{}, false
 	}
-	x2 := mulMod(num, denInv)
+	denInv, _ := bignum.ModInverse(den, p25519) // can't fail: den != 0, just checked
+	x2 := bignum.MulMod(num, denInv, p25519)
 
-	x := new(big.Int).ModSqrt(x2, p25519)
-	if x == nil {
+	x, ok := sqrtMod5Mod8(x2)
+	if !ok {
 		return pointT{}, false
 	}
-	if x.Sign() == 0 && signBit == 1 {
+	if x.IsZero() && signBit == 1 {
 		return pointT{}, false
 	}
-	if uint(x.Bit(0)) != signBit {
-		x = new(big.Int).Sub(p25519, x)
+	if uint32(signBit) != x.Bit(0) {
+		x = bignum.Sub(p25519, x)
 	}
 
 	return pointT{x, y}, true
 }
 
 func encodePoint(p pointT) [32]byte {
-	out := bigToLE32(p.y)
+	out := intToLE32(p.y)
 	if p.x.Bit(0) == 1 {
 		out[31] |= 0x80
 	}
@@ -174,13 +220,9 @@ func hashReduce(a, b, c []byte) [32]byte {
 	d.Write(c)
 	sum := d.Sum(nil)
 
-	be := make([]byte, len(sum))
-	for i, x := range sum {
-		be[len(sum)-1-i] = x
-	}
-	n := new(big.Int).SetBytes(be)
-	n.Mod(n, scalarL)
-	return bigToLE32(n)
+	n := leBytesToInt(sum)
+	n = bignum.Mod(n, scalarL)
+	return intToLE32(n)
 }
 
 // clampScalar clamps a 32-byte scalar per RFC 8032 section 5.1.5
@@ -198,7 +240,7 @@ func clampScalar(in [32]byte) [32]byte {
 func PublicKey(seed [32]byte) [32]byte {
 	h := sha512.Sum512(seed[:])
 	a := clampScalar([32]byte(h[:32]))
-	A := scalarMult(leBytesToBig(a[:]), pointT{baseX, baseY})
+	A := scalarMult(leBytesToInt(a[:]), pointT{baseX, baseY})
 	return encodePoint(A)
 }
 
@@ -210,23 +252,21 @@ func Sign(seed [32]byte, message []byte) [64]byte {
 	h := sha512.Sum512(seed[:])
 	a := clampScalar([32]byte(h[:32]))
 	prefix := h[32:64]
-	aInt := leBytesToBig(a[:])
+	aInt := leBytesToInt(a[:])
 
 	A := scalarMult(aInt, pointT{baseX, baseY})
 	ABytes := encodePoint(A)
 
 	rBytes := hashReduce(prefix, message, nil)
-	rInt := leBytesToBig(rBytes[:])
+	rInt := leBytesToInt(rBytes[:])
 	R := scalarMult(rInt, pointT{baseX, baseY})
 	RBytes := encodePoint(R)
 
 	kBytes := hashReduce(RBytes[:], ABytes[:], message)
-	kInt := leBytesToBig(kBytes[:])
+	kInt := leBytesToInt(kBytes[:])
 
-	s := new(big.Int).Mul(kInt, aInt)
-	s.Add(s, rInt)
-	s.Mod(s, scalarL)
-	SBytes := bigToLE32(s)
+	s := bignum.ModAdd(bignum.MulMod(kInt, aInt, scalarL), rInt, scalarL)
+	SBytes := intToLE32(s)
 
 	var sig [64]byte
 	copy(sig[:32], RBytes[:])
@@ -258,13 +298,13 @@ func Verify(publicKey, message, sig []byte) bool {
 		return false
 	}
 
-	s := leBytesToBig(sig[32:64])
+	s := leBytesToInt(sig[32:64])
 	if 0 <= s.Cmp(scalarL) {
 		return false
 	}
 
 	h := hashReduce(sig[:32], publicKey, message)
-	hInt := leBytesToBig(h[:])
+	hInt := leBytesToInt(h[:])
 
 	b := pointT{baseX, baseY}
 	sB := scalarMult(s, b)

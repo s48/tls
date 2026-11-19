@@ -1,11 +1,12 @@
 package ecdsa
 
-import "math/big"
+import "tls13/crypto/bignum"
 
 // Domain parameters, transcribed directly from ecdsa.c (which itself notes
 // these were GENERATED, not hand-transcribed, to avoid exactly the kind of
-// error a manual re-typing risks). Little-endian 32-bit limbs, converted
-// once at init into math/big values -- see limbsToBig.
+// error a manual re-typing risks). Little-endian 32-bit limbs, the same
+// representation bignum.IntT stores internally, so bignum.FromLimbs loads
+// them with a straight copy.
 
 var p256P = []uint32{
 	0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0x00000000,
@@ -62,33 +63,24 @@ const (
 	P384
 )
 
-// curveParamsT holds one curve's domain parameters as math/big
+// curveParamsT holds one curve's domain parameters as bignum.IntT
 // values. This is the "naive" implementation: no Montgomery context,
 // no Solinas reduction tables -- Verify just hands these straight to
-// math/big. See curve.go's package comment on ecdsa.go for where the
-// fast version of this lives.
+// crypto/bignum. See curve.go's package comment on ecdsa.go for where
+// the fast version of this lives.
 type curveParamsT struct {
 	bytes           int
-	p, n, b, gx, gy *big.Int
-}
-
-func limbsToBig(limbs []uint32) *big.Int {
-	v := new(big.Int)
-	for i := len(limbs) - 1; 0 <= i; i-- {
-		v.Lsh(v, 32)
-		v.Or(v, new(big.Int).SetUint64(uint64(limbs[i])))
-	}
-	return v
+	p, n, b, gx, gy bignum.IntT
 }
 
 func buildCurve(bytes int, p, n, b, gx, gy []uint32) *curveParamsT {
 	return &curveParamsT{
 		bytes: bytes,
-		p:     limbsToBig(p),
-		n:     limbsToBig(n),
-		b:     limbsToBig(b),
-		gx:    limbsToBig(gx),
-		gy:    limbsToBig(gy),
+		p:     bignum.FromLimbs(p),
+		n:     bignum.FromLimbs(n),
+		b:     bignum.FromLimbs(b),
+		gx:    bignum.FromLimbs(gx),
+		gy:    bignum.FromLimbs(gy),
 	}
 }
 

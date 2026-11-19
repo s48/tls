@@ -2,11 +2,11 @@
 // P-384, for verifying a TLS peer's certificate chain.
 //
 // This is the "naive" implementation: affine coordinates and
-// math/big for every field and scalar operation, kept deliberately
-// small rather than fast. The Jacobian-coordinate, Solinas-reduced,
-// Montgomery-arithmetic port of ecdsa.c that used to live here, and
-// the benchmark that measured the difference, are preserved on the
-// fast_crypto branch.
+// crypto/bignum for every field and scalar operation, kept
+// deliberately small rather than fast. The Jacobian-coordinate,
+// Solinas-reduced, Montgomery-arithmetic port of ecdsa.c that used to
+// live here, and the benchmark that measured the difference, are
+// preserved on the fast_crypto branch.
 //
 // Verify's inputs are always public (a peer's certificate and its
 // signature), so unlike curve25519 and ed25519's secret-key
@@ -15,44 +15,36 @@
 // fast or the naive implementation.
 package ecdsa
 
-import "math/big"
+import "tls13/crypto/bignum"
 
 type affinePointT struct {
-	x, y *big.Int
+	x, y bignum.IntT
 	inf  bool
 }
 
 // pointDouble doubles p using the textbook affine formula, including
 // the one modular inverse (2y)^-1 that Jacobian coordinates exist to
 // defer.
-func pointDouble(p affinePointT, P, a *big.Int) affinePointT {
-	if p.inf || p.y.Sign() == 0 {
+func pointDouble(p affinePointT, P, a bignum.IntT) affinePointT {
+	if p.inf || p.y.IsZero() {
 		return affinePointT{inf: true}
 	}
 
-	num := new(big.Int).Mul(p.x, p.x)
-	num.Mul(num, big.NewInt(3))
-	num.Add(num, a)
-	den := new(big.Int).Lsh(p.y, 1)
-	den.ModInverse(den, P)
-	lambda := new(big.Int).Mul(num, den)
-	lambda.Mod(lambda, P)
+	xx := bignum.MulMod(p.x, p.x, P)
+	num := bignum.ModAdd(bignum.MulMod(bignum.FromUint64(3), xx, P), a, P)
+	den := bignum.ModAdd(p.y, p.y, P)
+	denInv, _ := bignum.ModInverse(den, P) // can't fail: p.y != 0, so den != 0 mod the prime P
+	lambda := bignum.MulMod(num, denInv, P)
 
-	x3 := new(big.Int).Mul(lambda, lambda)
-	x3.Sub(x3, new(big.Int).Lsh(p.x, 1))
-	x3.Mod(x3, P)
-
-	y3 := new(big.Int).Sub(p.x, x3)
-	y3.Mul(y3, lambda)
-	y3.Sub(y3, p.y)
-	y3.Mod(y3, P)
+	x3 := bignum.ModSub(bignum.MulMod(lambda, lambda, P), bignum.ModAdd(p.x, p.x, P), P)
+	y3 := bignum.ModSub(bignum.MulMod(bignum.ModSub(p.x, x3, P), lambda, P), p.y, P)
 
 	return affinePointT{x: x3, y: y3}
 }
 
 // pointAdd adds two distinct affine points, again paying one modular
 // inverse -- (x2-x1)^-1 -- per call.
-func pointAdd(p1, p2 affinePointT, P, a *big.Int) affinePointT {
+func pointAdd(p1, p2 affinePointT, P, a bignum.IntT) affinePointT {
 	if p1.inf {
 		return p2
 	}
@@ -60,30 +52,19 @@ func pointAdd(p1, p2 affinePointT, P, a *big.Int) affinePointT {
 		return p1
 	}
 	if p1.x.Cmp(p2.x) == 0 {
-		sum := new(big.Int).Add(p1.y, p2.y)
-		sum.Mod(sum, P)
-		if sum.Sign() == 0 {
+		if bignum.ModAdd(p1.y, p2.y, P).IsZero() {
 			return affinePointT{inf: true}
 		}
 		return pointDouble(p1, P, a)
 	}
 
-	num := new(big.Int).Sub(p2.y, p1.y)
-	den := new(big.Int).Sub(p2.x, p1.x)
-	den.Mod(den, P)
-	den.ModInverse(den, P)
-	lambda := new(big.Int).Mul(num, den)
-	lambda.Mod(lambda, P)
+	num := bignum.ModSub(p2.y, p1.y, P)
+	den := bignum.ModSub(p2.x, p1.x, P)
+	denInv, _ := bignum.ModInverse(den, P) // can't fail: p1.x != p2.x, so den != 0 mod P
+	lambda := bignum.MulMod(num, denInv, P)
 
-	x3 := new(big.Int).Mul(lambda, lambda)
-	x3.Sub(x3, p1.x)
-	x3.Sub(x3, p2.x)
-	x3.Mod(x3, P)
-
-	y3 := new(big.Int).Sub(p1.x, x3)
-	y3.Mul(y3, lambda)
-	y3.Sub(y3, p1.y)
-	y3.Mod(y3, P)
+	x3 := bignum.ModSub(bignum.ModSub(bignum.MulMod(lambda, lambda, P), p1.x, P), p2.x, P)
+	y3 := bignum.ModSub(bignum.MulMod(bignum.ModSub(p1.x, x3, P), lambda, P), p1.y, P)
 
 	return affinePointT{x: x3, y: y3}
 }
@@ -91,10 +72,10 @@ func pointAdd(p1, p2 affinePointT, P, a *big.Int) affinePointT {
 // scalarMult is a plain right-to-left double-and-add: no windowing,
 // no constant-time branching, one double and up to one add per bit
 // of k.
-func scalarMult(k *big.Int, p affinePointT, P, a *big.Int) affinePointT {
+func scalarMult(k bignum.IntT, p affinePointT, P, a bignum.IntT) affinePointT {
 	result := affinePointT{inf: true}
 	addend := p
-	for i := 0; i < k.BitLen(); i++ {
+	for i := 0; i < k.Bits(); i++ {
 		if k.Bit(i) == 1 {
 			result = pointAdd(result, addend, P, a)
 		}
@@ -146,20 +127,21 @@ func Verify(curve CurveT, point_, r, s, hash []byte) bool {
 	}
 
 	P, N, B := cv.p, cv.n, cv.b
-	a := new(big.Int).Sub(P, big.NewInt(3)) // every NIST curve here has a == -3 mod p
+	a := bignum.Sub(P, bignum.FromUint64(3)) // every NIST curve here has a == -3 mod p
 
-	qx := new(big.Int).SetBytes(point_[1 : 1+nb])
-	qy := new(big.Int).SetBytes(point_[1+nb : 1+2*nb])
+	// Can't fail: nb is 32 or 48 bytes, nowhere near bignum.MaxBits.
+	qx, _ := bignum.FromBytes(point_[1 : 1+nb])
+	qy, _ := bignum.FromBytes(point_[1+nb : 1+2*nb])
 	if P.Cmp(qx) <= 0 || P.Cmp(qy) <= 0 {
 		return false
 	}
 
 	// The point must be ON the curve: y^2 == x^3 - 3x + b.
-	lhs := new(big.Int).Exp(qy, big.NewInt(2), P)
-	rhs := new(big.Int).Exp(qx, big.NewInt(3), P)
-	rhs.Sub(rhs, new(big.Int).Mul(big.NewInt(3), qx))
-	rhs.Add(rhs, B)
-	rhs.Mod(rhs, P)
+	lhs := bignum.MulMod(qy, qy, P)
+	qx2 := bignum.MulMod(qx, qx, P)
+	qx3 := bignum.MulMod(qx2, qx, P)
+	threeX := bignum.MulMod(bignum.FromUint64(3), qx, P)
+	rhs := bignum.ModAdd(bignum.ModSub(qx3, threeX, P), B, P)
 	if lhs.Cmp(rhs) != 0 {
 		return false
 	}
@@ -171,15 +153,21 @@ func Verify(curve CurveT, point_, r, s, hash []byte) bool {
 	if len(r) == 0 || nb < len(r) || len(s) == 0 || nb < len(s) {
 		return false
 	}
-	R := new(big.Int).SetBytes(r)
-	S := new(big.Int).SetBytes(s)
+	R, err := bignum.FromBytes(r)
+	if err != nil {
+		return false
+	}
+	S, err := bignum.FromBytes(s)
+	if err != nil {
+		return false
+	}
 
 	// 0 < r < n and 0 < s < n. A zero or out-of-range component is
 	// the classic forgery against an implementation that skips this.
-	if R.Sign() == 0 || 0 <= R.Cmp(N) {
+	if R.IsZero() || 0 <= R.Cmp(N) {
 		return false
 	}
-	if S.Sign() == 0 || 0 <= S.Cmp(N) {
+	if S.IsZero() || 0 <= S.Cmp(N) {
 		return false
 	}
 
@@ -192,18 +180,24 @@ func Verify(curve CurveT, point_, r, s, hash []byte) bool {
 	} else {
 		copy(eb[nb-len(hash):], hash)
 	}
-	e := new(big.Int).SetBytes(eb)
-	if 0 <= e.Cmp(N) {
-		e.Sub(e, N)
-	}
-
-	// w = s^-1, u1 = e*w, u2 = r*w, all mod n.
-	w := new(big.Int).ModInverse(S, N)
-	if w == nil {
+	e, err := bignum.FromBytes(eb) // same "can't fail" width as qx/qy above
+	if err != nil {
 		return false
 	}
-	u1 := new(big.Int).Mod(new(big.Int).Mul(e, w), N)
-	u2 := new(big.Int).Mod(new(big.Int).Mul(R, w), N)
+	if 0 <= e.Cmp(N) {
+		e = bignum.Sub(e, N)
+	}
+
+	// w = s^-1, u1 = e*w, u2 = r*w, all mod n. S is already confirmed
+	// nonzero and < N above, and N is prime, so w is always a genuine
+	// inverse -- ModInverse's "returns 0 for a non-invertible input"
+	// case (see its own doc comment) cannot arise here.
+	w, err := bignum.ModInverse(S, N)
+	if err != nil {
+		return false
+	}
+	u1 := bignum.MulMod(e, w, N)
+	u2 := bignum.MulMod(R, w, N)
 
 	g := affinePointT{x: cv.gx, y: cv.gy}
 	q := affinePointT{x: qx, y: qy}
@@ -215,11 +209,14 @@ func Verify(curve CurveT, point_, r, s, hash []byte) bool {
 		return false
 	}
 
-	// x is a field element and r is a scalar, so the comparison is
-	// modulo n.
-	x := new(big.Int).Mod(sum.x, P)
+	// sum.x is already reduced mod P (every step above keeps its
+	// result in [0, P)) -- but x is a field element and r is a
+	// scalar, so the comparison below is modulo n, not p. p and n are
+	// close enough on both curves that at most one subtraction is
+	// needed.
+	x := sum.x
 	if 0 <= x.Cmp(N) {
-		x.Sub(x, N)
+		x = bignum.Sub(x, N)
 	}
 
 	return x.Cmp(R) == 0

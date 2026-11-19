@@ -13,12 +13,11 @@ cross-checking and reference servers.
 in two forms, on two branches, trading code size against speed:
 
 - **`main`** (this branch) carries the **naive** implementation of
-  all three: affine/textbook coordinates and `math/big` for every
-  field and scalar operation, no precomputed tables, no limb tricks.
-  Roughly 1/6th the code of the optimized version (measured at the
-  point of the swap: 531 lines naive vs. 2996 optimized, across the
-  three packages). This is the one exception to "no `math/big` in
-  production code" above — it is load-bearing here, not a shortcut.
+  all three: affine/textbook coordinates and `crypto/bignum` (not
+  `math/big` — see below) for every field and scalar operation, no
+  precomputed tables, no limb tricks. Roughly 1/6th the code of the
+  optimized version (measured at the point of the swap: 531 lines
+  naive vs. 2996 optimized, across the three packages).
 - **`fast_crypto`** carries the original hand-optimized ports of the
   underlying C/Monocypher algorithms (radix-2^25.5 limbs for
   curve25519, Jacobian coordinates + Solinas reduction + Montgomery
@@ -31,16 +30,39 @@ in two forms, on two branches, trading code size against speed:
 operate on secret key material (the ephemeral ECDH scalar; the
 signing seed). `main`'s naive versions of these are a **deliberate,
 accepted trade of timing-side-channel resistance for code size** —
-`math/big` is not constant-time, and the naive scalar multiplication
-branches on secret scalar bits. `ecdsa.Verify` and `ed25519.Verify`
-have no such trade-off either branch: their inputs (a peer's
-certificate and signature) are always public, which is why these two
-packages never had a constant-time requirement even before this
-split.
+`crypto/bignum`'s operations are not constant-time, and the naive
+scalar multiplication branches on secret scalar bits. `ecdsa.Verify`
+and `ed25519.Verify` have no such trade-off either branch: their
+inputs (a peer's certificate and signature) are always public, which
+is why these two packages never had a constant-time requirement even
+before this split.
 
 Porting a new primitive, or changing an existing one, means deciding
 which branch it belongs on (or both) using this same tradeoff — ask
 if it isn't obvious which the request means.
+
+### `crypto/bignum`, not `math/big`
+
+`main`'s naive crypto uses this project's own `crypto/bignum` (not
+Go's `math/big`) for every field/scalar operation, keeping the "no
+Go library whenever possible" rule intact even here. `bignum` started
+as exactly enough arithmetic to verify one RSA signature (`ModExp`,
+odd moduli only); `arith.go` adds the general-purpose primitives the
+naive curve25519/ecdsa/ed25519 packages need on top of that:
+`Add`/`Sub`/`Mul` (plain, unsigned — `IntT` has no negative
+representation), `Mod` (division-free reduction by shift-compare-
+subtract, generalizing the same trick `ModExp` already used for its
+own `R^2 mod m` setup), `ModAdd`/`ModSub`/`MulMod` (composed from
+those), and `ModInverse` (Fermat's little theorem via `ModExp`, valid
+because every modulus here is prime — no GCD needed). A closed-form
+square root for primes ≡5 (mod 8) lives in `ed25519.go` itself, not
+in `bignum`, since it's specific to that one curve rather than a
+general primitive.
+
+This is markedly slower than even the `math/big` naive version was
+(bit-at-a-time `Mod` vs. `math/big`'s real division) — expected and
+accepted, same as the `math/big`-vs-fast_crypto tradeoff above, just
+one step further in the same direction.
 
 ## Code style
 
