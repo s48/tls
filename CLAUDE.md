@@ -2,10 +2,45 @@
 
 A from-scratch Go port of the minimal embedded TLS 1.3 client at
 `zeitlos-main/sw/apps/web` (a sibling reference tree — read-only, not
-part of this repo, gitignored). No `crypto/tls`, `crypto/*`, or
-`math/big` in production code; every primitive is its own port of the
-original C/Monocypher algorithm. `crypto/tls`/`crypto/*` are allowed
-in `_test.go` files only, for cross-checking and reference servers.
+part of this repo, gitignored). No `crypto/tls` or `crypto/*` in
+production code; every primitive is its own implementation.
+`crypto/tls`/`crypto/*` are allowed in `_test.go` files only, for
+cross-checking and reference servers.
+
+## Two crypto implementations: `main` vs `fast_crypto`
+
+`crypto/curve25519`, `crypto/ecdsa`, and `crypto/ed25519` each exist
+in two forms, on two branches, trading code size against speed:
+
+- **`main`** (this branch) carries the **naive** implementation of
+  all three: affine/textbook coordinates and `math/big` for every
+  field and scalar operation, no precomputed tables, no limb tricks.
+  Roughly 1/6th the code of the optimized version (measured at the
+  point of the swap: 531 lines naive vs. 2996 optimized, across the
+  three packages). This is the one exception to "no `math/big` in
+  production code" above — it is load-bearing here, not a shortcut.
+- **`fast_crypto`** carries the original hand-optimized ports of the
+  underlying C/Monocypher algorithms (radix-2^25.5 limbs for
+  curve25519, Jacobian coordinates + Solinas reduction + Montgomery
+  arithmetic for ecdsa, extended coordinates + windowed tables for
+  ed25519) — 10-30x faster (see each package's own
+  `naive_bench_test.go` there for the measured ratios), at several
+  times the code size.
+
+`curve25519.X25519`/`X25519PublicKey` and `ed25519.Sign`/`PublicKey`
+operate on secret key material (the ephemeral ECDH scalar; the
+signing seed). `main`'s naive versions of these are a **deliberate,
+accepted trade of timing-side-channel resistance for code size** —
+`math/big` is not constant-time, and the naive scalar multiplication
+branches on secret scalar bits. `ecdsa.Verify` and `ed25519.Verify`
+have no such trade-off either branch: their inputs (a peer's
+certificate and signature) are always public, which is why these two
+packages never had a constant-time requirement even before this
+split.
+
+Porting a new primitive, or changing an existing one, means deciding
+which branch it belongs on (or both) using this same tradeoff — ask
+if it isn't obvious which the request means.
 
 ## Code style
 

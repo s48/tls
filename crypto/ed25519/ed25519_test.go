@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"math/big"
 	"testing"
 )
 
@@ -150,23 +151,12 @@ func TestMalleability(t *testing.T) {
 		t.Fatal("baseline signature did not verify")
 	}
 
-	// S is sig[32:64], little-endian. Add L to it with a little-endian
-	// multi-word addition.
-	var s [8]uint32
-	for i := 0; i < 8; i++ {
-		s[i] = load32le(sig[32+i*4:])
-	}
-	var sum [8]uint32
-	carry := uint64(0)
-	for i := 0; i < 8; i++ {
-		carry += uint64(s[i]) + uint64(scalarL[i])
-		sum[i] = uint32(carry)
-		carry >>= 32
-	}
+	// S is sig[32:64], little-endian. Add L to it.
+	s := leBytesToBig(sig[32:64])
+	sum := bigToLE32(new(big.Int).Add(s, scalarL))
+
 	mutated := append([]byte{}, sig...)
-	for i := 0; i < 8; i++ {
-		store32le(mutated[32+i*4:], sum[i])
-	}
+	copy(mutated[32:], sum[:])
 	if bytes.Equal(mutated, sig) {
 		t.Fatal("mutation was a no-op; test is broken")
 	}

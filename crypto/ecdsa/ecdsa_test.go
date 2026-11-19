@@ -44,7 +44,7 @@ func TestRangeChecks(t *testing.T) {
 
 	zero := make([]byte, nb)
 	nBytes := make([]byte, nb)
-	bytesFromLimbs(nBytes, cv.n, nb)
+	cv.n.FillBytes(nBytes)
 
 	cases := []struct {
 		name string
@@ -60,18 +60,6 @@ func TestRangeChecks(t *testing.T) {
 			t.Errorf("%s: expected refusal, got accept", c.name)
 		}
 	}
-}
-
-func bytesFromLimbs(out []byte, limbs []uint32, nb int) {
-	nl := len(limbs)
-	for i := 0; i < nl; i++ {
-		b := (nl - 1 - i) * 4
-		out[b] = byte(limbs[i] >> 24)
-		out[b+1] = byte(limbs[i] >> 16)
-		out[b+2] = byte(limbs[i] >> 8)
-		out[b+3] = byte(limbs[i])
-	}
-	_ = nb
 }
 
 // -- cross-check against Go stdlib crypto/ecdsa (test code only) --

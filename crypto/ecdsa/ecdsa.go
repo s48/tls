@@ -1,14 +1,106 @@
+// Package ecdsa checks ECDSA signatures (SEC1) over NIST P-256 and
+// P-384, for verifying a TLS peer's certificate chain.
+//
+// This is the "naive" implementation: affine coordinates and
+// math/big for every field and scalar operation, kept deliberately
+// small rather than fast. The Jacobian-coordinate, Solinas-reduced,
+// Montgomery-arithmetic port of ecdsa.c that used to live here, and
+// the benchmark that measured the difference, are preserved on the
+// fast_crypto branch.
+//
+// Verify's inputs are always public (a peer's certificate and its
+// signature), so unlike curve25519 and ed25519's secret-key
+// operations, there is no timing-side-channel trade-off being made
+// here: this package never had a constant-time requirement, with the
+// fast or the naive implementation.
 package ecdsa
 
-// bytesToLimbs converts nb big-endian bytes into nl little-endian 32-bit
-// limbs (nb must equal nl*4).
-func bytesToLimbs(in []byte, nl int) []uint32 {
-	out := make([]uint32, nl)
-	for i := 0; i < nl; i++ {
-		b := (nl - 1 - i) * 4
-		out[i] = uint32(in[b])<<24 | uint32(in[b+1])<<16 | uint32(in[b+2])<<8 | uint32(in[b+3])
+import "math/big"
+
+type affinePointT struct {
+	x, y *big.Int
+	inf  bool
+}
+
+// pointDouble doubles p using the textbook affine formula, including
+// the one modular inverse (2y)^-1 that Jacobian coordinates exist to
+// defer.
+func pointDouble(p affinePointT, P, a *big.Int) affinePointT {
+	if p.inf || p.y.Sign() == 0 {
+		return affinePointT{inf: true}
 	}
-	return out
+
+	num := new(big.Int).Mul(p.x, p.x)
+	num.Mul(num, big.NewInt(3))
+	num.Add(num, a)
+	den := new(big.Int).Lsh(p.y, 1)
+	den.ModInverse(den, P)
+	lambda := new(big.Int).Mul(num, den)
+	lambda.Mod(lambda, P)
+
+	x3 := new(big.Int).Mul(lambda, lambda)
+	x3.Sub(x3, new(big.Int).Lsh(p.x, 1))
+	x3.Mod(x3, P)
+
+	y3 := new(big.Int).Sub(p.x, x3)
+	y3.Mul(y3, lambda)
+	y3.Sub(y3, p.y)
+	y3.Mod(y3, P)
+
+	return affinePointT{x: x3, y: y3}
+}
+
+// pointAdd adds two distinct affine points, again paying one modular
+// inverse -- (x2-x1)^-1 -- per call.
+func pointAdd(p1, p2 affinePointT, P, a *big.Int) affinePointT {
+	if p1.inf {
+		return p2
+	}
+	if p2.inf {
+		return p1
+	}
+	if p1.x.Cmp(p2.x) == 0 {
+		sum := new(big.Int).Add(p1.y, p2.y)
+		sum.Mod(sum, P)
+		if sum.Sign() == 0 {
+			return affinePointT{inf: true}
+		}
+		return pointDouble(p1, P, a)
+	}
+
+	num := new(big.Int).Sub(p2.y, p1.y)
+	den := new(big.Int).Sub(p2.x, p1.x)
+	den.Mod(den, P)
+	den.ModInverse(den, P)
+	lambda := new(big.Int).Mul(num, den)
+	lambda.Mod(lambda, P)
+
+	x3 := new(big.Int).Mul(lambda, lambda)
+	x3.Sub(x3, p1.x)
+	x3.Sub(x3, p2.x)
+	x3.Mod(x3, P)
+
+	y3 := new(big.Int).Sub(p1.x, x3)
+	y3.Mul(y3, lambda)
+	y3.Sub(y3, p1.y)
+	y3.Mod(y3, P)
+
+	return affinePointT{x: x3, y: y3}
+}
+
+// scalarMult is a plain right-to-left double-and-add: no windowing,
+// no constant-time branching, one double and up to one add per bit
+// of k.
+func scalarMult(k *big.Int, p affinePointT, P, a *big.Int) affinePointT {
+	result := affinePointT{inf: true}
+	addend := p
+	for i := 0; i < k.BitLen(); i++ {
+		if k.Bit(i) == 1 {
+			result = pointAdd(result, addend, P, a)
+		}
+		addend = pointDouble(addend, P, a)
+	}
+	return result
 }
 
 func trimLeadingZeros(b []byte) []byte {
@@ -18,54 +110,57 @@ func trimLeadingZeros(b []byte) []byte {
 	return b
 }
 
-// Verify checks an ECDSA signature per SEC1, ported from ecdsa.c's
-// ec_verify (software path).
+// Verify checks an ECDSA signature per SEC1's verification algorithm.
 //
-// point is the uncompressed SEC1 public key: 0x04 followed by X and Y, each
-// PointLen(curve)/2-ish... concretely 32 bytes each for P-256 and 48 for
-// P-384 -- the compressed form is refused rather than supported, since it
-// needs a field square root and appears on essentially no TLS certificate.
+// point is the uncompressed SEC1 public key: 0x04 followed by X and Y
+// (32 bytes each for P-256, 48 for P-384) -- the compressed form is
+// refused rather than supported, since it needs a field square root
+// and appears on essentially no TLS certificate.
 //
-// r and s are as they appear in a DER ECDSA-Sig-Value: big-endian, possibly
-// with a leading zero, possibly short. Both are normalised here.
+// r and s are as they appear in a DER ECDSA-Sig-Value: big-endian,
+// possibly with a leading zero, possibly short. Both are normalised
+// here.
 //
-// hash may be any length. Per SEC1, the leftmost bits of it are taken, up
-// to the bit length of the curve order -- so SHA-384 with P-256 is
-// truncated, and SHA-256 with P-384 is used whole.
+// hash may be any length. Per SEC1, the leftmost bits of it are
+// taken, up to the bit length of the curve order -- so SHA-384 with
+// P-256 is truncated, and SHA-256 with P-384 is used whole.
 //
-// Returns false on anything wrong at all: a malformed point, a point not on
-// the curve, a component outside [1, n-1], or a signature that does not
-// verify -- the caller's only correct response to any of them is to reject
-// the certificate, so they are not distinguished.
+// Returns false on anything wrong at all: a malformed point, a point
+// not on the curve, a component outside [1, n-1], or a signature
+// that does not verify -- the caller's only correct response to any
+// of them is to reject the certificate, so they are not
+// distinguished.
 //
-// Verification only -- not constant time; nothing passed here may be secret.
+// Verification only -- not constant time; nothing passed here may be
+// secret.
 func Verify(curve CurveT, point_, r, s, hash []byte) bool {
 	cv := curveFor(curve)
 	if cv == nil {
 		return false
 	}
-	nl, nb := cv.nl, cv.bytes
+	nb := cv.bytes
 
 	// Uncompressed points only.
 	if len(point_) != nb*2+1 || point_[0] != 0x04 {
 		return false
 	}
 
-	qx := bytesToLimbs(point_[1:1+nb], nl)
-	qy := bytesToLimbs(point_[1+nb:1+2*nb], nl)
-	if 0 <= cmpN(qx, cv.p) || 0 <= cmpN(qy, cv.p) {
+	P, N, B := cv.p, cv.n, cv.b
+	a := new(big.Int).Sub(P, big.NewInt(3)) // every NIST curve here has a == -3 mod p
+
+	qx := new(big.Int).SetBytes(point_[1 : 1+nb])
+	qy := new(big.Int).SetBytes(point_[1+nb : 1+2*nb])
+	if P.Cmp(qx) <= 0 || P.Cmp(qy) <= 0 {
 		return false
 	}
-	q := pointT{x: qx, y: qy, z: cloneLimbs(cv.one)}
 
 	// The point must be ON the curve: y^2 == x^3 - 3x + b.
-	y2 := feMul(cv, q.y, q.y)
-	x3 := feMul(cv, q.x, q.x)
-	x3 = feMul(cv, x3, q.x)
-	t := feMul(cv, cv.three, q.x)
-	x3 = modSub(x3, t, cv.p)
-	x3 = modAdd(x3, cv.b, cv.p)
-	if cmpN(y2, x3) != 0 {
+	lhs := new(big.Int).Exp(qy, big.NewInt(2), P)
+	rhs := new(big.Int).Exp(qx, big.NewInt(3), P)
+	rhs.Sub(rhs, new(big.Int).Mul(big.NewInt(3), qx))
+	rhs.Add(rhs, B)
+	rhs.Mod(rhs, P)
+	if lhs.Cmp(rhs) != 0 {
 		return false
 	}
 
@@ -76,19 +171,15 @@ func Verify(curve CurveT, point_, r, s, hash []byte) bool {
 	if len(r) == 0 || nb < len(r) || len(s) == 0 || nb < len(s) {
 		return false
 	}
-	rb := make([]byte, nb)
-	copy(rb[nb-len(r):], r)
-	sb := make([]byte, nb)
-	copy(sb[nb-len(s):], s)
-	rLimbs := bytesToLimbs(rb, nl)
-	sLimbs := bytesToLimbs(sb, nl)
+	R := new(big.Int).SetBytes(r)
+	S := new(big.Int).SetBytes(s)
 
-	// 0 < r < n and 0 < s < n. A zero or out-of-range component is the
-	// classic forgery against an implementation that skips this.
-	if isZeroN(rLimbs) || 0 <= cmpN(rLimbs, cv.n) {
+	// 0 < r < n and 0 < s < n. A zero or out-of-range component is
+	// the classic forgery against an implementation that skips this.
+	if R.Sign() == 0 || 0 <= R.Cmp(N) {
 		return false
 	}
-	if isZeroN(sLimbs) || 0 <= cmpN(sLimbs, cv.n) {
+	if S.Sign() == 0 || 0 <= S.Cmp(N) {
 		return false
 	}
 
@@ -101,40 +192,35 @@ func Verify(curve CurveT, point_, r, s, hash []byte) bool {
 	} else {
 		copy(eb[nb-len(hash):], hash)
 	}
-	e := bytesToLimbs(eb, nl)
-	if 0 <= cmpN(e, cv.n) {
-		e, _ = subN(e, cv.n)
+	e := new(big.Int).SetBytes(eb)
+	if 0 <= e.Cmp(N) {
+		e.Sub(e, N)
 	}
 
 	// w = s^-1, u1 = e*w, u2 = r*w, all mod n.
-	sm := toMont(sLimbs, cv.montN)
-	wm := montInv(sm, cv.montN)
-	em := toMont(e, cv.montN)
-	rm := toMont(rLimbs, cv.montN)
-	u1m := montMul(em, wm, cv.montN)
-	u2m := montMul(rm, wm, cv.montN)
-	u1 := fromMont(u1m, cv.montN)
-	u2 := fromMont(u2m, cv.montN)
+	w := new(big.Int).ModInverse(S, N)
+	if w == nil {
+		return false
+	}
+	u1 := new(big.Int).Mod(new(big.Int).Mul(e, w), N)
+	u2 := new(big.Int).Mod(new(big.Int).Mul(R, w), N)
 
-	g := pointT{x: cloneLimbs(cv.gx), y: cloneLimbs(cv.gy), z: cloneLimbs(cv.one)}
-	rPt := shamir(cv, u1, g, u2, q)
+	g := affinePointT{x: cv.gx, y: cv.gy}
+	q := affinePointT{x: qx, y: qy}
 
-	if pointIsZero(rPt) {
+	p1 := scalarMult(u1, g, P, a)
+	p2 := scalarMult(u2, q, P, a)
+	sum := pointAdd(p1, p2, P, a)
+	if sum.inf {
 		return false
 	}
 
-	// Back to affine and compare x with r, modulo n. One inverse --
-	// which is what the Jacobian representation bought.
-	zinv := feInv(cv, rPt.z)
-	z2 := feMul(cv, zinv, zinv)
-	xAff := feMul(cv, rPt.x, z2)
-
 	// x is a field element and r is a scalar, so the comparison is
-	// modulo n. p and n are close enough on both curves that at most
-	// one subtraction is needed.
-	if 0 <= cmpN(xAff, cv.n) {
-		xAff, _ = subN(xAff, cv.n)
+	// modulo n.
+	x := new(big.Int).Mod(sum.x, P)
+	if 0 <= x.Cmp(N) {
+		x.Sub(x, N)
 	}
 
-	return cmpN(xAff, rLimbs) == 0
+	return x.Cmp(R) == 0
 }

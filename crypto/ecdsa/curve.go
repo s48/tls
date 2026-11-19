@@ -1,8 +1,11 @@
 package ecdsa
 
+import "math/big"
+
 // Domain parameters, transcribed directly from ecdsa.c (which itself notes
 // these were GENERATED, not hand-transcribed, to avoid exactly the kind of
-// error a manual re-typing risks). Little-endian 32-bit limbs.
+// error a manual re-typing risks). Little-endian 32-bit limbs, converted
+// once at init into math/big values -- see limbsToBig.
 
 var p256P = []uint32{
 	0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0x00000000,
@@ -59,32 +62,38 @@ const (
 	P384
 )
 
+// curveParamsT holds one curve's domain parameters as math/big
+// values. This is the "naive" implementation: no Montgomery context,
+// no Solinas reduction tables -- Verify just hands these straight to
+// math/big. See curve.go's package comment on ecdsa.go for where the
+// fast version of this lives.
 type curveParamsT struct {
-	nl, bytes       int
-	p, n, b, gx, gy []uint32
-	one, three      []uint32  // identity and the constant 3, in the field
-	montN           *montCtxT // Montgomery context mod n (scalars only;
-	// the field mod p uses Solinas reduction instead -- see field.go)
+	bytes           int
+	p, n, b, gx, gy *big.Int
 }
 
-func buildCurve(nl, bytes int, p, n, b, gx, gy []uint32) *curveParamsT {
+func limbsToBig(limbs []uint32) *big.Int {
+	v := new(big.Int)
+	for i := len(limbs) - 1; 0 <= i; i-- {
+		v.Lsh(v, 32)
+		v.Or(v, new(big.Int).SetUint64(uint64(limbs[i])))
+	}
+	return v
+}
+
+func buildCurve(bytes int, p, n, b, gx, gy []uint32) *curveParamsT {
 	return &curveParamsT{
-		nl: nl, bytes: bytes,
-		p: p, n: n, b: b, gx: gx, gy: gy,
-		one:   oneLimbs(nl),
-		three: threeLimbs(nl),
-		montN: montSetup(n),
+		bytes: bytes,
+		p:     limbsToBig(p),
+		n:     limbsToBig(n),
+		b:     limbsToBig(b),
+		gx:    limbsToBig(gx),
+		gy:    limbsToBig(gy),
 	}
 }
 
-func threeLimbs(nl int) []uint32 {
-	r := make([]uint32, nl)
-	r[0] = 3
-	return r
-}
-
-var curveP256 = buildCurve(8, 32, p256P, p256N, p256B, p256GX, p256GY)
-var curveP384 = buildCurve(12, 48, p384P, p384N, p384B, p384GX, p384GY)
+var curveP256 = buildCurve(32, p256P, p256N, p256B, p256GX, p256GY)
+var curveP384 = buildCurve(48, p384P, p384N, p384B, p384GX, p384GY)
 
 func curveFor(id CurveT) *curveParamsT {
 	switch id {
