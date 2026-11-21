@@ -2,9 +2,14 @@ package tls13
 
 import "errors"
 
-// The largest record body, the longest handshake message reassembled
-// in full, and the Certificate message's own (larger) buffer --
-// ported from tls.h's TLS_MAX_RECORD / TLS_MAX_HS_MSG / TLS_MAX_CERT.
+// The largest record body; the largest handshake message either side
+// ever BUILDS (ClientHello, ServerHello, EncryptedExtensions,
+// CertificateRequest, and our own small self-signed Certificate/
+// CertificateVerify/Finished); and the largest incoming handshake
+// message either side REASSEMBLES, which is what hsBodyArr is sized
+// to -- a peer's real certificate chain routinely dwarfs every other
+// message here. Ported from tls.h's TLS_MAX_RECORD / TLS_MAX_HS_MSG /
+// TLS_MAX_CERT.
 const (
 	maxRecord = 16384 + 256
 	maxHSMsg  = 2048
@@ -14,8 +19,9 @@ const (
 // bufferT is a bounded, append-only byte accumulator with a fixed
 // capacity and no backing-array growth -- matching the C's
 // no-allocation embedded discipline as a hard structural bound. It is
-// used for record-body and handshake-message (including Certificate)
-// reassembly across possibly-many Feed calls.
+// used for record-body and handshake-message reassembly (one buffer
+// for every incoming handshake message type, Certificate included)
+// across possibly-many Feed calls.
 //
 // Every place in this package that needs one of these buffers holds
 // it as a `bufferT`, never as the concrete type below, so a different
@@ -32,11 +38,10 @@ type bufferT interface {
 var errBufferFull = errors.New("tls13: buffer full")
 
 // fixedBufT is the only implementation of bufferT: a view over a
-// fixed-size array supplied by its owner. ClientConnT/ServerConnT each
-// embed one backing array per buffer they need (record body,
-// handshake-message body; ClientConnT alone also needs a certificate
-// body) and wrap each in a fixedBufT once at construction -- the array
-// itself never moves or grows for the connection's lifetime.
+// fixed-size array supplied by its owner. connCoreT embeds one
+// backing array per buffer it needs (record body, handshake-message
+// body) and wraps each in a fixedBufT once at construction -- the
+// array itself never moves or grows for the connection's lifetime.
 type fixedBufT struct {
 	data []byte // fixed length for the life of this buffer
 	n    int

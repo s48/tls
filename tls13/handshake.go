@@ -307,30 +307,50 @@ func parseCertificateList(body []byte) ([][]byte, error) {
 }
 
 // handleCertificate parses the Certificate message (RFC 8446 section
-// 4.4.2) and records the chain as views into certBody -- which lives
-// as long as the connection, so nothing is copied. Ported from
-// handle_certificate.
+// 4.4.2) and verifies the chain immediately, right here, so it never
+// has to outlive this call -- it's a view into the shared reassembly
+// buffer, about to be reused by the very next handshake message.
+//
+// A failure is remembered (peerChainErr) rather than acted on
+// immediately: tls.c's handle_certificate (and this port's own
+// earlier behavior) deferred the whole check, verification included,
+// until after the client's own Finished was sent, purely so the
+// server wouldn't be left waiting on us before it could start
+// verifying our own chain. Verifying eagerly keeps that benefit
+// without the buffering it used to cost -- only failING eagerly would
+// give it back up, by stopping us from ever sending our flight at
+// all. See handleServerFinished for where peerChainErr is finally
+// acted on.
 func (c *ClientConnT) handleCertificate(body []byte) {
 	chain, err := parseCertificateList(body)
 	if err != nil {
 		c.fail("tls13: " + err.Error())
 		return
 	}
-	c.peerChain = chain
-
-	if len(c.peerChain) == 0 {
+	if len(chain) == 0 {
 		c.fail("tls13: server sent an empty chain")
 		return
 	}
 
-	// The leaf is parsed here because CertificateVerify -- the very
-	// next message -- needs its public key.
-	leaf, err := x509.Parse(c.peerChain[0])
+	c.peerChainErr = VerifyChain(chain, c.host, c.peerVerifyNow, c.peerFindRoot)
+
+	leaf, err := x509.Parse(chain[0])
 	if err != nil {
 		c.fail("tls13: unparseable server certificate: " + err.Error())
 		return
 	}
-	c.peerLeaf = leaf
+
+	// Only the public key, not the rest of the parsed leaf, has to
+	// outlive this call: CertificateVerify, the very next message,
+	// needs it, by which point the shared reassembly buffer has been
+	// reset and reused -- so it's copied out into its own small,
+	// owned peerKeyT (see that type's own comment).
+	c.peerKey = peerKeyT{
+		alg:         leaf.KeyAlg,
+		rsaModulus:  append([]byte(nil), leaf.RSAModulus...),
+		rsaExponent: append([]byte(nil), leaf.RSAExponent...),
+		ecPoint:     append([]byte(nil), leaf.ECPoint...),
+	}
 	c.havePeerLeaf = true
 
 	// The transcript through Certificate is what CertificateVerify
@@ -339,13 +359,6 @@ func (c *ClientConnT) handleCertificate(body []byte) {
 	snapshot := c.transcript
 	copy(c.thPeerCerts[:], snapshot.Sum(nil))
 	c.haveThPeerCerts = true
-
-	// The chain is NOT verified here. It is verified after our
-	// Finished has been sent -- see handleServerFinished. See
-	// tls.c's handle_certificate for the full rationale (verifying
-	// here is the textbook order and it is what this client used to
-	// do; some servers close an idle socket before a slow chain
-	// check finishes).
 }
 
 // The two context strings a CertificateVerify's preamble can use (RFC
@@ -377,12 +390,25 @@ func certificateVerifyPreamble(transcriptHash [HashLen]byte, context string) []b
 	return preamble
 }
 
+// peerKeyT is the public key material verifyCertificateVerify needs
+// out of the peer's leaf -- nothing else. A small, explicit copy
+// (rsaModulus/rsaExponent/ecPoint are at most a few hundred bytes),
+// kept because it has to outlive the Certificate message's own
+// reassembly-buffer lifetime -- see handleCertificate's own comment
+// on why the rest of the parsed leaf doesn't need to.
+type peerKeyT struct {
+	alg                     x509.KeyAlgT
+	rsaModulus, rsaExponent []byte
+	ecPoint                 []byte
+}
+
 // verifyCertificateVerify checks a CertificateVerify message body
-// against leaf's public key and preamble (RFC 8446 section 4.4.3).
-// Shared between a client checking the server's CertificateVerify and
-// a server checking a client's (mTLS) -- the algorithm switch and
-// per-algorithm verification are identical either way.
-func verifyCertificateVerify(leaf *x509.CertificateT, preamble []byte, body []byte) error {
+// against the peer's public key and preamble (RFC 8446 section
+// 4.4.3). Shared between a client checking the server's
+// CertificateVerify and a server checking a client's (mTLS) -- the
+// algorithm switch and per-algorithm verification are identical
+// either way.
+func verifyCertificateVerify(key peerKeyT, preamble []byte, body []byte) error {
 	if len(body) < 4 {
 		return errors.New("truncated CertificateVerify")
 	}
@@ -399,22 +425,22 @@ func verifyCertificateVerify(leaf *x509.CertificateT, preamble []byte, body []by
 	switch alg {
 
 	case 0x0804: // rsa_pss_rsae_sha256
-		if leaf.KeyAlg != x509.KeyRSA {
+		if key.alg != x509.KeyRSA {
 			return errors.New("signature algorithm does not match the key")
 		}
-		if !rsa.VerifyPSSSHA256(leaf.RSAModulus, leaf.RSAExponent, sig, hash) {
+		if !rsa.VerifyPSSSHA256(key.rsaModulus, key.rsaExponent, sig, hash) {
 			return errors.New("the peer did not prove it holds its own key")
 		}
 
 	case 0x0403: // ecdsa_secp256r1_sha256
-		if leaf.KeyAlg != x509.KeyECP256 || len(leaf.ECPoint) != 65 {
+		if key.alg != x509.KeyECP256 || len(key.ecPoint) != 65 {
 			return errors.New("signature algorithm does not match the key")
 		}
 		r, s, err := ecdsaSplit(sig)
 		if err != nil {
 			return errors.New("malformed ECDSA CertificateVerify: " + err.Error())
 		}
-		if !ecdsa.Verify(ecdsa.P256, leaf.ECPoint, r, s, hash[:]) {
+		if !ecdsa.Verify(ecdsa.P256, key.ecPoint, r, s, hash[:]) {
 			return errors.New("the peer did not prove it holds its own key")
 		}
 
@@ -422,7 +448,7 @@ func verifyCertificateVerify(leaf *x509.CertificateT, preamble []byte, body []by
 	// one of these can sign at all; without them the handshake ends
 	// in an alert before anything was verified.
 	case 0x0503: // ecdsa_secp384r1_sha384
-		if leaf.KeyAlg != x509.KeyECP384 || len(leaf.ECPoint) != 97 {
+		if key.alg != x509.KeyECP384 || len(key.ecPoint) != 97 {
 			return errors.New("signature algorithm does not match the key")
 		}
 		r, s, err := ecdsaSplit(sig)
@@ -430,17 +456,17 @@ func verifyCertificateVerify(leaf *x509.CertificateT, preamble []byte, body []by
 			return errors.New("malformed ECDSA CertificateVerify: " + err.Error())
 		}
 		h384 := sha384.Sum384(preamble)
-		if !ecdsa.Verify(ecdsa.P384, leaf.ECPoint, r, s, h384[:]) {
+		if !ecdsa.Verify(ecdsa.P384, key.ecPoint, r, s, h384[:]) {
 			return errors.New("the peer did not prove it holds its own key")
 		}
 
 	case 0x0807: // ed25519
 		// Signs the content itself, not a hash of it (RFC 8446
 		// section 4.4.3, RFC 8032).
-		if leaf.KeyAlg != x509.KeyEd25519 || len(leaf.ECPoint) != 32 {
+		if key.alg != x509.KeyEd25519 || len(key.ecPoint) != 32 {
 			return errors.New("signature algorithm does not match the key")
 		}
-		if siglen != 64 || !ed25519.Verify(leaf.ECPoint, preamble, sig) {
+		if siglen != 64 || !ed25519.Verify(key.ecPoint, preamble, sig) {
 			return errors.New("the peer did not prove it holds its own key")
 		}
 
@@ -464,7 +490,7 @@ func (c *ClientConnT) handleCertificateVerify(body []byte) {
 		return
 	}
 	preamble := certificateVerifyPreamble(c.thPeerCerts, certVerifyContextServer)
-	err := verifyCertificateVerify(c.peerLeaf, preamble, body)
+	err := verifyCertificateVerify(c.peerKey, preamble, body)
 	if err != nil {
 		c.fail("tls13: " + err.Error())
 		return
@@ -477,13 +503,15 @@ func (c *ClientConnT) handleCertificateVerify(body []byte) {
 // CertificateVerify, then Finished -- mTLS being mandatory, the
 // server's CertificateRequest is required to have arrived by now, or
 // this fails outright), switches to application traffic keys, and
-// ONLY THEN verifies the certificate chain -- with the client's
-// Finished already on the wire, so the server is not left waiting on
-// a slow verification. Every
-// step here is in the exact order tls.c's handle_server_finished
-// uses; see tls.c's own comment for why (the chain check used to run
-// before the client's Finished, and some real servers close an idle
-// socket before it finishes).
+// ONLY THEN acts on peerChainErr -- the chain itself was already
+// verified back in handleCertificate, but failing on it here, rather
+// than there, is what lets our own flight go out regardless, so the
+// server can start verifying OUR chain without waiting on the
+// server's own to finish first. The earlier havePeerLeaf/
+// peerCertVerified check is different: it isn't about trust, just
+// whether Certificate and CertificateVerify actually arrived at all,
+// and there is nothing to send our own flight IN RESPONSE TO if they
+// didn't.
 func (c *ClientConnT) handleServerFinished(msg []byte) {
 	if len(msg) != HashLen {
 		c.fail("tls13: bad Finished length")
@@ -509,7 +537,7 @@ func (c *ClientConnT) handleServerFinished(msg []byte) {
 	// The server must have sent a certificate and proved it holds
 	// the matching key. Reaching Finished without both means it
 	// skipped a message, and continuing would authenticate nothing.
-	// The CHAIN is checked below, after our Finished goes out.
+	// (The chain itself was already verified in handleCertificate.)
 	if !c.havePeerLeaf || !c.peerCertVerified {
 		c.fail("tls13: server never sent a certificate")
 		return
@@ -581,11 +609,11 @@ func (c *ClientConnT) handleServerFinished(msg []byte) {
 	c.rxKey, c.rxIV = TrafficKeys(c.serverAPSecret)
 	c.rxSeq = 0
 
-	// NOW the chain, with our Finished already on the wire so the
-	// server is not waiting on us while this runs.
-	err = VerifyChain(c.peerChain, c.host, c.peerVerifyNow, c.peerFindRoot)
-	if err != nil {
-		c.fail(err.Error())
+	// NOW the chain's trust, with our own flight already on the
+	// wire -- see this function's own comment for why here and not
+	// in handleCertificate, where it was actually computed.
+	if c.peerChainErr != nil {
+		c.fail(c.peerChainErr.Error())
 		return
 	}
 	c.peerAuthOk = true

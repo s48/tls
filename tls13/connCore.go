@@ -28,10 +28,7 @@
 // ServerConnT.ProcessIncoming, rather than stored on connCoreT
 // itself. That keeps the dependency pointing one way only:
 // ClientConnT/ServerConnT use connCoreT, connCoreT never calls back
-// into them. (Which buffer a message reassembles into used to be a
-// second such function value, back when each side kept its own
-// separate Certificate buffer; now that certBody lives here too,
-// hsBufferFor is just a connCoreT method.)
+// into them.
 package tls13
 
 import (
@@ -39,16 +36,14 @@ import (
 	"fmt"
 
 	"tls13/crypto/sha256"
-	"tls13/internal/x509"
 )
 
 // dispatchHSFuncT handles one fully- (or, for an oversized skipped
 // message, never-) reassembled handshake message. Genuinely
 // role-specific (client and server dispatch completely different
-// message sets), so -- unlike hsBufferFor, now a plain connCoreT
-// method -- this still has to be passed in on each call to feed; see
-// ClientConnT.ProcessIncoming/ServerConnT.ProcessIncoming, the only
-// callers.
+// message sets), so this still has to be passed in on each call to
+// feed; see ClientConnT.ProcessIncoming/ServerConnT.ProcessIncoming,
+// the only callers.
 type dispatchHSFuncT func(hsType byte, body []byte, complete bool)
 
 // TlsStatusT is a connection's coarse lifecycle state: still
@@ -128,17 +123,16 @@ type connCoreT struct {
 	peerFindRoot    RootFinderT
 	peerFindRootSet bool
 
-	// -- the peer's certificate chain, once its Certificate message
-	// has parsed -- certBody/certBodyArr are where the bytes
-	// physically live (routinely larger than any other handshake
-	// message, hence their own buffer); peerChain is views into
-	// certBodyArr, peerLeaf its parsed first entry. thPeerCerts is
-	// the transcript hash through that Certificate message, which is
-	// what the peer's CertificateVerify signature covers. --
-	certBodyArr     [maxCert]byte
-	certBody        bufferT
-	peerChain       [][]byte
-	peerLeaf        *x509.CertificateT
+	// -- the peer's certificate, once its Certificate message has
+	// parsed and its chain has verified (both happen immediately, in
+	// handleCertificate/handleClientCertificate -- see that comment
+	// for why the chain itself is never stored here). peerKey is its
+	// own small owned copy of just the public key (see peerKeyT's own
+	// comment, in handshake.go), since that has to survive into the
+	// next message (CertificateVerify). thPeerCerts is the transcript
+	// hash through the Certificate message, which is what that
+	// CertificateVerify signature covers. --
+	peerKey         peerKeyT
 	havePeerLeaf    bool
 	thPeerCerts     [32]byte
 	haveThPeerCerts bool
@@ -186,8 +180,11 @@ type connCoreT struct {
 	nHSMsgs    uint32
 	lastHSType byte
 
-	// -- handshake message reassembly --
-	hsBodyArr   [maxHSMsg]byte
+	// -- handshake message reassembly -- one buffer for every
+	// incoming handshake message type, Certificate included, sized
+	// for the largest of them (maxCert: a real certificate chain
+	// routinely exceeds every other message here by a wide margin). --
+	hsBodyArr   [maxCert]byte
 	hsBody      bufferT
 	hsHeader    [4]byte
 	hsHeaderLen int
@@ -196,20 +193,6 @@ type connCoreT struct {
 	hsNeed      int
 	hsAccum     int
 	hsSkipping  bool
-	hsDst       bufferT // hsBody, or (for a Certificate message) certBody
-}
-
-// hsBufferFor picks which buffer an incoming handshake message of
-// hsType reassembles into: a Certificate message -- mTLS being
-// mandatory, both sides always receive one -- into its own larger
-// buffer, since a real chain routinely exceeds the size worth giving
-// every other message, and everything else into the general
-// handshake-message buffer.
-func (core *connCoreT) hsBufferFor(hsType byte) bufferT {
-	if hsType == hsCertificate {
-		return core.certBody
-	}
-	return core.hsBody
 }
 
 func (core *connCoreT) Failed() bool      { return core.status == StatusFailed }
@@ -235,13 +218,12 @@ func (core *connCoreT) fail(why string) {
 func (core *connCoreT) markClosed()      { core.status = StatusClosed }
 func (core *connCoreT) markEstablished() { core.status = StatusEstablished }
 
-// init wires up the three reassembly buffers against their own
-// backing arrays. Called by both New and NewServer, identically --
-// the one piece of their construction that never differed.
+// init wires up the two reassembly buffers against their own backing
+// arrays. Called by both New and NewServer, identically -- the one
+// piece of their construction that never differed.
 func (core *connCoreT) init() {
 	core.recBody = newFixedBuf(core.recBodyArr[:])
 	core.hsBody = newFixedBuf(core.hsBodyArr[:])
-	core.certBody = newFixedBuf(core.certBodyArr[:])
 }
 
 // drainOut returns and clears the bytes queued for the transport
@@ -537,9 +519,8 @@ func (core *connCoreT) feedHandshake(p []byte, dispatchHS dispatchHSFuncT) {
 			core.hsAccum = 0
 			core.hsInBody = true
 
-			core.hsDst = core.hsBufferFor(core.hsType)
-			core.hsDst.Reset()
-			core.hsSkipping = core.hsDst.Cap() < core.hsNeed
+			core.hsBody.Reset()
+			core.hsSkipping = core.hsBody.Cap() < core.hsNeed
 
 			core.nHSMsgs++
 			core.lastHSType = core.hsType
@@ -560,7 +541,7 @@ func (core *connCoreT) feedHandshake(p []byte, dispatchHS dispatchHSFuncT) {
 		core.transcript.Write(p[:take])
 
 		if !core.hsSkipping {
-			_, err := core.hsDst.Write(p[:take])
+			_, err := core.hsBody.Write(p[:take])
 			if err != nil {
 				core.fail("tls13: handshake message too large")
 				return
@@ -573,7 +554,7 @@ func (core *connCoreT) feedHandshake(p []byte, dispatchHS dispatchHSFuncT) {
 		if core.hsAccum == core.hsNeed {
 			var body []byte
 			if !core.hsSkipping {
-				body = core.hsDst.Bytes()
+				body = core.hsBody.Bytes()
 			}
 			dispatchHS(core.hsType, body, !core.hsSkipping)
 			core.hsInBody = false

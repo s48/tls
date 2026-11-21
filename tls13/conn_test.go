@@ -103,6 +103,16 @@ func serverEcho(t *testing.T, raw net.Conn, cfg *tls.Config) {
 	t.Helper()
 	sc := tls.Server(raw, cfg)
 	defer sc.Close()
+
+	// Set before Handshake, not just before Read: a client that
+	// fails its own peer-verification now does so before ever
+	// sending its half of mTLS's Certificate/CertificateVerify/
+	// Finished flight (verification happens as soon as its
+	// Certificate arrives, not deferred to after its own Finished
+	// goes out), so a real peer's Handshake call blocks waiting for
+	// bytes that are never coming unless it has a deadline of its
+	// own -- see TestUntrustedRootBlocksApplicationData.
+	sc.SetReadDeadline(time.Now().Add(10 * time.Second))
 	err := sc.Handshake()
 	if err != nil {
 		t.Logf("server handshake: %v", err)

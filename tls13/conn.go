@@ -88,6 +88,15 @@ type ClientConnT struct {
 	// being mandatory. No ServerConnT equivalent: it always sends
 	// one unconditionally, nothing to track.
 	certRequested bool
+
+	// peerChainErr holds the result of verifying the server's chain
+	// -- computed eagerly in handleCertificate, but not acted on
+	// until the end of handleServerFinished. See both functions' own
+	// comments. No ServerConnT equivalent: a server's own flight
+	// always goes out before it ever reads the client's certificate
+	// at all, simply because of how the handshake is laid out, so it
+	// has nothing to gain from deferring the same way.
+	peerChainErr error
 }
 
 // New creates a connection for host (used for SNI, and compared

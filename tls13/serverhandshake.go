@@ -378,14 +378,10 @@ func (s *ServerConnT) handleClientFinished(msg []byte) {
 	// A client certificate is mandatory: an empty Certificate (the
 	// compliant way to decline) and a Certificate with no matching
 	// CertificateVerify both land here the same way -- one check for
-	// both.
+	// both. The chain itself, when there was one, was already
+	// verified back in handleClientCertificate.
 	if !s.havePeerLeaf || !s.peerCertVerified {
 		s.fail("tls13: client did not present a certificate")
-		return
-	}
-	err := VerifyClientChain(s.peerChain, s.peerVerifyNow, s.peerFindRoot)
-	if err != nil {
-		s.fail(err.Error())
 		return
 	}
 	s.peerAuthOk = true
@@ -395,33 +391,50 @@ func (s *ServerConnT) handleClientFinished(msg []byte) {
 }
 
 // handleClientCertificate parses the client's Certificate message
-// (RFC 8446 section 4.4.2), mirroring ClientConnT.handleCertificate
-// with one difference: an EMPTY chain is not a parse failure here --
-// RFC 8446 lets a client decline a CertificateRequest by sending one.
-// Whether that's acceptable is handleClientFinished's call, which
-// enforces this server's "a client certificate is required" policy.
+// (RFC 8446 section 4.4.2) and verifies the chain immediately,
+// mirroring ClientConnT.handleCertificate (see its own comment for
+// why eagerly, and why the chain itself never has to outlive this
+// call) with one difference: an EMPTY chain is not a parse failure
+// here -- RFC 8446 lets a client decline a CertificateRequest by
+// sending one. Whether that's acceptable is handleClientFinished's
+// call, which enforces this server's "a client certificate is
+// required" policy.
 func (s *ServerConnT) handleClientCertificate(body []byte) {
 	chain, err := parseCertificateList(body)
 	if err != nil {
 		s.fail("tls13: " + err.Error())
 		return
 	}
-	s.peerChain = chain
 
-	if len(s.peerChain) == 0 {
+	if len(chain) == 0 {
 		// A compliant decline (see this function's header comment) --
 		// not a parse error. s.havePeerLeaf stays false.
 		return
 	}
 
-	// The leaf is parsed here because CertificateVerify -- the very
-	// next message -- needs its public key.
-	leaf, err := x509.Parse(s.peerChain[0])
+	err = VerifyClientChain(chain, s.peerVerifyNow, s.peerFindRoot)
+	if err != nil {
+		s.fail(err.Error())
+		return
+	}
+
+	leaf, err := x509.Parse(chain[0])
 	if err != nil {
 		s.fail("tls13: unparseable client certificate: " + err.Error())
 		return
 	}
-	s.peerLeaf = leaf
+
+	// Only the public key, not the rest of the parsed leaf, has to
+	// outlive this call: CertificateVerify, the very next message,
+	// needs it, by which point the shared reassembly buffer has been
+	// reset and reused -- so it's copied out into its own small,
+	// owned peerKeyT (see that type's own comment).
+	s.peerKey = peerKeyT{
+		alg:         leaf.KeyAlg,
+		rsaModulus:  append([]byte(nil), leaf.RSAModulus...),
+		rsaExponent: append([]byte(nil), leaf.RSAExponent...),
+		ecPoint:     append([]byte(nil), leaf.ECPoint...),
+	}
 	s.havePeerLeaf = true
 
 	// The transcript through Certificate is what CertificateVerify
@@ -442,7 +455,7 @@ func (s *ServerConnT) handleClientCertificateVerify(body []byte) {
 		return
 	}
 	preamble := certificateVerifyPreamble(s.thPeerCerts, certVerifyContextClient)
-	err := verifyCertificateVerify(s.peerLeaf, preamble, body)
+	err := verifyCertificateVerify(s.peerKey, preamble, body)
 	if err != nil {
 		s.fail("tls13: " + err.Error())
 		return
