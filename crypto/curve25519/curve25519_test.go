@@ -143,3 +143,18 @@ func bytesEqual(a, b []byte) bool {
 	}
 	return true
 }
+
+// BenchmarkX25519 measures one full X25519 call -- the Montgomery
+// ladder end to end, not just the underlying field multiply (see
+// crypto/bignum's own BenchmarkMulModOld/BenchmarkMulModMont for
+// that number in isolation).
+func BenchmarkX25519(b *testing.B) {
+	var scalar, point [32]byte
+	rand.Read(scalar[:])
+	point[0] = 9
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		X25519(scalar, point)
+	}
+}

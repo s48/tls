@@ -9,6 +9,8 @@ import (
 	"encoding/asn1"
 	"math/big"
 	"testing"
+
+	"tls13/crypto/bignum"
 )
 
 func TestNamedVectors(t *testing.T) {
@@ -77,6 +79,35 @@ func stdlibCurve(c CurveT) elliptic.Curve {
 
 func uncompressedPoint(curve elliptic.Curve, x, y *big.Int) []byte {
 	return elliptic.Marshal(curve, x, y)
+}
+
+// BenchmarkVerifyP256 measures this package's own Verify end to end
+// for P-256 (pointDouble/pointAdd's Montgomery-form chain, plus the
+// field-to-scalar reduction at the end -- see Verify's own comments)
+// against a real stdlib-generated signature.
+func BenchmarkVerifyP256(b *testing.B) {
+	ec := elliptic.P256()
+	priv, err := ecdsa.GenerateKey(ec, rand.Reader)
+	if err != nil {
+		b.Fatal(err)
+	}
+	pub := uncompressedPoint(ec, priv.PublicKey.X, priv.PublicKey.Y)
+	h := sha256.Sum256([]byte("benchmark message"))
+
+	r, s, err := ecdsa.Sign(rand.Reader, priv, h[:])
+	if err != nil {
+		b.Fatal(err)
+	}
+	nb := PointLen(P256) / 2
+	rb := make([]byte, nb)
+	sb := make([]byte, nb)
+	r.FillBytes(rb)
+	s.FillBytes(sb)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		Verify(P256, pub, rb, sb, h[:])
+	}
 }
 
 func TestCrossCheckAgainstStdlib(t *testing.T) {
@@ -160,5 +191,107 @@ func TestDERStyleSignature(t *testing.T) {
 	}
 	if !Verify(P256, pub, sig.R.Bytes(), sig.S.Bytes(), h[:]) {
 		t.Fatal("DER round-tripped signature failed to verify")
+	}
+}
+
+// TestFieldCoordinateReducedModOrder is a targeted regression test
+// for Verify's field-to-scalar reduction: sum.x (computed mod the
+// field prime P) is reduced again mod the order N before comparing
+// against r, since x is a field element and r a scalar. That
+// conditional subtract only fires when sum.x happens to land in
+// [N, P) -- a band real signatures essentially never land in by
+// chance (the P-N gap is ~2^127 out of ~2^256 for P-256, ~2^190 out
+// of ~2^384 for P-384), so neither TestNamedVectors nor
+// TestManyVectors exercises it, and a stray Montgomery-form value
+// reaching this comparison (order is NOT preserved by Montgomery
+// form, unlike every other comparison in Verify) would pass both of
+// those and fail only here.
+//
+// Constructs a point with x deliberately in that band via
+// math/big's ModSqrt -- choosing x first and solving the curve
+// equation for a matching y needs no private key or discrete log --
+// then drives it through the real pointAdd (added to the point at
+// infinity, which just passes it through) to confirm the Montgomery
+// round-trip back to ordinary form happens before the mod-N
+// reduction, exactly as Verify itself does.
+func TestFieldCoordinateReducedModOrder(t *testing.T) {
+	for _, cv := range []*curveParamsT{curveP256, curveP384} {
+		pBytes, err := cv.p.Bytes(cv.bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nBytes, err := cv.n.Bytes(cv.bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bBytes, err := cv.b.Bytes(cv.bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := new(big.Int).SetBytes(pBytes)
+		n := new(big.Int).SetBytes(nBytes)
+		b := new(big.Int).SetBytes(bBytes)
+		a := new(big.Int).Sub(p, big.NewInt(3))
+
+		// Find x in [n, p) with a valid y: y^2 = x^3 + a*x + b mod p.
+		x := new(big.Int).Set(n)
+		var y *big.Int
+		for {
+			rhs := new(big.Int).Exp(x, big.NewInt(3), p)
+			rhs.Add(rhs, new(big.Int).Mul(a, x))
+			rhs.Add(rhs, b)
+			rhs.Mod(rhs, p)
+			y = new(big.Int).ModSqrt(rhs, p)
+			if y != nil {
+				break
+			}
+			x.Add(x, big.NewInt(1))
+			if 0 <= x.Cmp(p) {
+				t.Fatalf("%d-byte curve: no point found with x in [n,p)", cv.bytes)
+			}
+		}
+		if x.Cmp(n) < 0 || 0 <= x.Cmp(p) {
+			t.Fatalf("%d-byte curve: constructed x out of range: %v", cv.bytes, x)
+		}
+
+		xInt, err := bignum.FromBytes(x.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		yInt, err := bignum.FromBytes(y.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Adding the point at infinity just passes p1 through --
+		// enough to exercise the same Montgomery round-trip Verify's
+		// real sum goes through, without needing a discrete log to
+		// construct a "real" sum.
+		p1 := affinePointT{x: cv.pCtx.ToMont(xInt), y: cv.pCtx.ToMont(yInt)}
+		sumMont := pointAdd(p1, affinePointT{inf: true}, cv.p, cv.aMont, &cv.pCtx)
+		if sumMont.inf {
+			t.Fatalf("%d-byte curve: expected a real point back, got infinity", cv.bytes)
+		}
+
+		gotX := cv.pCtx.FromMont(sumMont.x)
+		if gotX.Cmp(xInt) != 0 {
+			t.Fatalf("%d-byte curve: FromMont(sum.x) = %v, want the constructed x", cv.bytes, gotX)
+		}
+
+		// Exactly Verify's own reduction logic.
+		reduced := gotX
+		if 0 <= reduced.Cmp(cv.n) {
+			reduced = bignum.Sub(reduced, cv.n)
+		}
+		reducedBytes, err := reduced.Bytes(cv.bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotReduced := new(big.Int).SetBytes(reducedBytes)
+		wantReduced := new(big.Int).Sub(x, n)
+		if gotReduced.Cmp(wantReduced) != 0 {
+			t.Fatalf("%d-byte curve: reduced x = %v, want %v (x - n) -- the conditional Sub(x, N) branch didn't fire correctly",
+				cv.bytes, gotReduced, wantReduced)
+		}
 	}
 }

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func bigToInt(t *testing.T, x *big.Int) IntT {
+func bigToInt(t testing.TB, x *big.Int) IntT {
 	b := x.Bytes()
 	if len(b) == 0 {
 		b = []byte{0}
@@ -249,5 +249,165 @@ func TestCmp(t *testing.T) {
 	c, _ := FromBytes([]byte{1, 0})
 	if a.Cmp(c) != 0 {
 		t.Fatalf("expected equal values to compare equal")
+	}
+}
+
+// montTestModuli mirrors the real odd primes MontCtx exists for --
+// curve25519/ed25519's field prime, ed25519's scalar order, and
+// P-256/P-384's field primes and orders (crypto/curve25519's
+// p25519, crypto/ed25519's p25519/scalarL, crypto/ecdsa's
+// p256P/p256N/p384P/p384N) -- duplicated here as plain limb literals
+// rather than importing those packages, to keep this package's own
+// tests independent of its consumers.
+var montTestModuli = []struct {
+	name string
+	m    IntT
+}{
+	{"p25519", FromLimbs([]uint32{
+		0xFFFFFFED, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF,
+		0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0x7FFFFFFF,
+	})},
+	{"ed25519 scalarL", FromLimbs([]uint32{
+		0x5CF5D3ED, 0x5812631A, 0xA2F79CD6, 0x14DEF9DE,
+		0x00000000, 0x00000000, 0x00000000, 0x10000000,
+	})},
+	{"p256P", FromLimbs([]uint32{
+		0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0x00000000,
+		0x00000000, 0x00000000, 0x00000001, 0xFFFFFFFF,
+	})},
+	{"p256N", FromLimbs([]uint32{
+		0xFC632551, 0xF3B9CAC2, 0xA7179E84, 0xBCE6FAAD,
+		0xFFFFFFFF, 0xFFFFFFFF, 0x00000000, 0xFFFFFFFF,
+	})},
+	{"p384P", FromLimbs([]uint32{
+		0xFFFFFFFF, 0x00000000, 0x00000000, 0xFFFFFFFF,
+		0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF,
+		0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF,
+	})},
+	{"p384N", FromLimbs([]uint32{
+		0xCCC52973, 0xECEC196A, 0x48B0A77A, 0x581A0DB2,
+		0xF4372DDF, 0xC7634D81, 0xFFFFFFFF, 0xFFFFFFFF,
+		0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF,
+	})},
+}
+
+// TestMontCtxRoundTrip checks FromMont(ToMont(a)) == a for random a
+// in [0, m), against each real modulus MontCtx exists for, plus a
+// handful of random odd moduli at varying widths (MontCtx's contract
+// doesn't depend on m being any particular prime, just odd).
+func TestMontCtxRoundTrip(t *testing.T) {
+	rng := rand.New(rand.NewSource(10))
+
+	test := func(name string, m IntT) {
+		ctx, err := NewMontCtx(m)
+		if err != nil {
+			t.Fatalf("%s: NewMontCtx: %v", name, err)
+		}
+		mBig := intToBig(m)
+		for trial := 0; trial < 50; trial++ {
+			aBig := new(big.Int).Rand(rng, mBig)
+			a := bigToInt(t, aBig)
+
+			got := ctx.FromMont(ctx.ToMont(a))
+			if got.Cmp(a) != 0 {
+				t.Fatalf("%s trial=%d: FromMont(ToMont(%v)) = %v, want %v",
+					name, trial, aBig, intToBig(got), aBig)
+			}
+		}
+	}
+
+	for _, c := range montTestModuli {
+		test(c.name, c.m)
+	}
+	for _, bits := range []int{64, 255, 384, 1024} {
+		test("random odd", bigToInt(t, oddRandomBig(rng, bits, true)))
+	}
+}
+
+// TestMontCtxMulMod cross-checks MulMod (on Montgomery-form operands)
+// against math/big's plain (a*b) mod m, for the same moduli
+// TestMontCtxRoundTrip uses.
+func TestMontCtxMulMod(t *testing.T) {
+	rng := rand.New(rand.NewSource(11))
+
+	test := func(name string, m IntT) {
+		ctx, err := NewMontCtx(m)
+		if err != nil {
+			t.Fatalf("%s: NewMontCtx: %v", name, err)
+		}
+		mBig := intToBig(m)
+		for trial := 0; trial < 50; trial++ {
+			aBig := new(big.Int).Rand(rng, mBig)
+			bBig := new(big.Int).Rand(rng, mBig)
+			want := new(big.Int).Mod(new(big.Int).Mul(aBig, bBig), mBig)
+
+			a := bigToInt(t, aBig)
+			b := bigToInt(t, bBig)
+			gotMont := ctx.MulMod(ctx.ToMont(a), ctx.ToMont(b))
+			got := ctx.FromMont(gotMont)
+
+			if intToBig(got).Cmp(want) != 0 {
+				t.Fatalf("%s trial=%d: MulMod(%v,%v) mod %v = %v, want %v",
+					name, trial, aBig, bBig, mBig, intToBig(got), want)
+			}
+		}
+	}
+
+	for _, c := range montTestModuli {
+		test(c.name, c.m)
+	}
+	for _, bits := range []int{64, 255, 384, 1024} {
+		test("random odd", bigToInt(t, oddRandomBig(rng, bits, true)))
+	}
+}
+
+// TestMustMontCtxPanicsOnEvenModulus confirms MustMontCtx actually
+// panics rather than silently swallowing NewMontCtx's error -- the
+// one behavior that distinguishes it from NewMontCtx itself.
+func TestMustMontCtxPanicsOnEvenModulus(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected MustMontCtx to panic on an even modulus")
+		}
+	}()
+	MustMontCtx(FromUint64(4))
+}
+
+// BenchmarkMulModOld and BenchmarkMulModMont measure the concrete
+// speedup this package's own history only ever described
+// qualitatively ("markedly slower than even the math/big naive
+// version"): the bit-at-a-time MulMod (Mod(Mul(a,b),m), still here
+// and still what any caller not using a MontCtx gets) against
+// MontCtx.MulMod, for p25519 -- the real modulus curve25519/ed25519
+// repeatedly multiply against.
+func BenchmarkMulModOld(b *testing.B) {
+	m := montTestModuli[0].m // p25519
+	rng := rand.New(rand.NewSource(20))
+	mBig := intToBig(m)
+	x := bigToInt(b, new(big.Int).Rand(rng, mBig))
+	y := bigToInt(b, new(big.Int).Rand(rng, mBig))
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		MulMod(x, y, m)
+	}
+}
+
+func BenchmarkMulModMont(b *testing.B) {
+	m := montTestModuli[0].m // p25519
+	rng := rand.New(rand.NewSource(20))
+	mBig := intToBig(m)
+	x := bigToInt(b, new(big.Int).Rand(rng, mBig))
+	y := bigToInt(b, new(big.Int).Rand(rng, mBig))
+
+	ctx, err := NewMontCtx(m)
+	if err != nil {
+		b.Fatal(err)
+	}
+	xMont, yMont := ctx.ToMont(x), ctx.ToMont(y)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ctx.MulMod(xMont, yMont)
 	}
 }

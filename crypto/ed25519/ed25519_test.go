@@ -176,3 +176,31 @@ func TestInputLengthValidation(t *testing.T) {
 		t.Fatal("accepted short signature")
 	}
 }
+
+// BenchmarkSign and BenchmarkVerify measure this package's own
+// Sign/Verify end to end (scalarMult's Montgomery-form ladder,
+// pointAdd, and -- Sign only -- the single scalarL multiply; see
+// those functions' own comments).
+func BenchmarkSign(b *testing.B) {
+	var seed [32]byte
+	rand.Read(seed[:])
+	msg := []byte("benchmark message")
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		Sign(seed, msg)
+	}
+}
+
+func BenchmarkVerify(b *testing.B) {
+	var seed [32]byte
+	rand.Read(seed[:])
+	msg := []byte("benchmark message")
+	pub := PublicKey(seed)
+	sig := Sign(seed, msg)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		Verify(pub[:], msg, sig[:])
+	}
+}

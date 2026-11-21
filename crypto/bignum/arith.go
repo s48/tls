@@ -175,8 +175,19 @@ func Mod(a, m IntT) IntT {
 	return r
 }
 
-// ModAdd returns (a + b) mod m.
-func ModAdd(a, b, m IntT) IntT { return Mod(Add(a, b), m) }
+// ModAdd returns (a + b) mod m, for a and b already in [0, m) -- the
+// shape every call site in the naive crypto packages has. Add(a,b)
+// for two such operands is always below 2m, so one conditional
+// subtract suffices; going through the full bit-at-a-time Mod, as
+// this used to, paid hundreds of iterations for what one Cmp/Sub
+// already settles, exactly like ModSub below.
+func ModAdd(a, b, m IntT) IntT {
+	s := Add(a, b)
+	if 0 <= s.Cmp(m) {
+		s = Sub(s, m)
+	}
+	return s
+}
 
 // ModSub returns (a - b) mod m, for a and b already in [0, m) -- the
 // shape every call site in the naive crypto packages has. Unlike

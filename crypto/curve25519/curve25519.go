@@ -23,7 +23,13 @@ var p25519 = bignum.FromLimbs([]uint32{
 	0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0x7FFFFFFF,
 })
 
+// p25519Ctx precomputes what repeated multiplication mod p25519
+// needs (see bignum.MontCtx) -- the ladder below does one per limb
+// pair instead of bit-at-a-time long division for every mulMod.
+var p25519Ctx = bignum.MustMontCtx(p25519)
+
 var a24 = bignum.FromUint64(121665)
+var a24Mont = p25519Ctx.ToMont(a24)
 
 // trimScalar clamps a 32-byte scalar per RFC 7748 section 5 (clear
 // the low 3 bits, clear bit 255, set bit 254).
@@ -71,22 +77,36 @@ func cswap(flag int, a, b bignum.IntT) (bignum.IntT, bignum.IntT) {
 	return a, b
 }
 
+// addMod/subMod work whether their operands are ordinary values or
+// both already in Montgomery form -- Montgomery form is linear under
+// addition/subtraction, so ModAdd/ModSub need no Montgomery-specific
+// version (see crypto/bignum's own MontCtx doc). mulMod does need
+// one: it's always called on two Montgomery-form operands in the
+// ladder below, and p25519Ctx.MulMod is what makes that fast.
 func addMod(a, b bignum.IntT) bignum.IntT { return bignum.ModAdd(a, b, p25519) }
 func subMod(a, b bignum.IntT) bignum.IntT { return bignum.ModSub(a, b, p25519) }
-func mulMod(a, b bignum.IntT) bignum.IntT { return bignum.MulMod(a, b, p25519) }
+func mulMod(a, b bignum.IntT) bignum.IntT { return p25519Ctx.MulMod(a, b) }
 
 // X25519 computes the X25519 shared secret for a (possibly ephemeral)
 // scalar and the peer's public point, per RFC 7748's Montgomery
 // ladder pseudocode. scalar is clamped internally; callers pass the
 // raw 32-byte secret.
+//
+// x2/z2/x3/z3 are carried through the ladder in Montgomery form (see
+// mulMod above), so every value entering it needs ToMont -- including
+// the constants 1 (x2, z3) and the decoded input x1 (x3), not just
+// values that look "computed." Only 0 (z2) is representation-
+// invariant and needs no conversion.
 func X25519(scalar, pointT [32]byte) [32]byte {
 	k := trimScalar(scalar)
 	x1 := decodeU(pointT)
+	x1Mont := p25519Ctx.ToMont(x1)
+	oneMont := p25519Ctx.ToMont(bignum.FromUint64(1))
 
-	x2 := bignum.FromUint64(1)
+	x2 := oneMont
 	z2 := bignum.FromUint64(0)
-	x3 := x1
-	z3 := bignum.FromUint64(1)
+	x3 := x1Mont
+	z3 := oneMont
 	swap := 0
 
 	for t := 254; 0 <= t; t-- {
@@ -106,18 +126,20 @@ func X25519(scalar, pointT [32]byte) [32]byte {
 		da := mulMod(d, a)
 		cb := mulMod(c, b)
 		x3 = mulMod(addMod(da, cb), addMod(da, cb))
-		z3 = mulMod(x1, mulMod(subMod(da, cb), subMod(da, cb)))
+		z3 = mulMod(x1Mont, mulMod(subMod(da, cb), subMod(da, cb)))
 		x2 = mulMod(aa, bb)
-		z2 = mulMod(e, addMod(aa, mulMod(a24, e)))
+		z2 = mulMod(e, addMod(aa, mulMod(a24Mont, e)))
 	}
 	x2, x3 = cswap(swap, x2, x3)
 	z2, _ = cswap(swap, z2, z3)
 
-	// z2's inverse. Can't fail: p25519 is prime, so ModInverse errors
-	// only on an even or zero modulus, neither of which this fixed
-	// constant is.
-	zInv, _ := bignum.ModInverse(z2, p25519)
-	return encodeU(mulMod(x2, zInv))
+	// z2's inverse. ModInverse needs ordinary form; its result needs
+	// converting back before the final mulMod. Can't fail: p25519 is
+	// prime, so ModInverse errors only on an even or zero modulus,
+	// neither of which this fixed constant is.
+	zInv, _ := bignum.ModInverse(p25519Ctx.FromMont(z2), p25519)
+	x2 = mulMod(x2, p25519Ctx.ToMont(zInv))
+	return encodeU(p25519Ctx.FromMont(x2))
 }
 
 // X25519PublicKey derives the public point for a raw 32-byte secret

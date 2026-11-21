@@ -64,23 +64,40 @@ const (
 )
 
 // curveParamsT holds one curve's domain parameters as bignum.IntT
-// values. This is the "naive" implementation: no Montgomery context,
-// no Solinas reduction tables -- Verify just hands these straight to
-// crypto/bignum. See curve.go's package comment on ecdsa.go for where
-// the fast version of this lives.
+// values, plus what repeated field/order multiplication needs (see
+// bignum.MontCtx): pCtx for p, nCtx for n, and aMont/bMont, the curve
+// coefficients a=p-3 and b in Montgomery form, since pointDouble/
+// pointAdd add them directly to Montgomery-form products (Montgomery
+// form is linear under addition, so the coefficient has to already
+// be in that form too -- see ecdsa.go's own comments). Precomputing
+// these once here, instead of recomputing a per Verify call as
+// before, is a free extra win. gx/gy stay ordinary: scalarMult
+// converts its own point argument internally, so nothing else needs
+// a Montgomery-form base point.
 type curveParamsT struct {
 	bytes           int
 	p, n, b, gx, gy bignum.IntT
+	pCtx, nCtx      bignum.MontCtx
+	aMont, bMont    bignum.IntT
 }
 
 func buildCurve(bytes int, p, n, b, gx, gy []uint32) *curveParamsT {
+	pInt := bignum.FromLimbs(p)
+	pCtx := bignum.MustMontCtx(pInt)
+	bInt := bignum.FromLimbs(b)
+	a := bignum.Sub(pInt, bignum.FromUint64(3)) // every NIST curve here has a == -3 mod p
+
 	return &curveParamsT{
 		bytes: bytes,
-		p:     bignum.FromLimbs(p),
+		p:     pInt,
 		n:     bignum.FromLimbs(n),
-		b:     bignum.FromLimbs(b),
+		b:     bInt,
 		gx:    bignum.FromLimbs(gx),
 		gy:    bignum.FromLimbs(gy),
+		pCtx:  pCtx,
+		nCtx:  bignum.MustMontCtx(bignum.FromLimbs(n)),
+		aMont: pCtx.ToMont(a),
+		bMont: pCtx.ToMont(bInt),
 	}
 }
 

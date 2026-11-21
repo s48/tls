@@ -230,6 +230,149 @@ func montMul(out, a, b, m []uint32, n int, n0inv uint32) {
 	copy(out[:n], t[:n])
 }
 
+// montSetup computes n0inv and R^2 mod m, the two things entering
+// Montgomery form needs. m must be odd with n significant limbs,
+// both already checked by the caller.
+//
+// R^2 mod m is computed by doubling 64n times starting from 1: that
+// reaches 2^(32n) = R after the first 32n doublings, and R * 2^(32n)
+// = R^2 after the rest. Only shifts, compares and subtracts -- no
+// division, which is the whole reason for using Montgomery here.
+//
+// The obvious shortcut is to write R mod m as R - m, since a single
+// subtraction lands in range. THAT IS ONLY TRUE WHEN THE TOP BIT OF
+// THE TOP LIMB IS SET. Every RSA modulus satisfies it -- their bit
+// lengths are multiples of 8 and the high bit is always on -- but a
+// modulus like 497 or 2^2000+1 does not, and taking the shortcut
+// unconditionally silently produces zero for those. The shortcut
+// below is GUARDED on that bit: it is taken only when the modulus
+// is normalised, and the general (slower but always correct) path
+// runs otherwise. An RSA modulus is always normalised; the scalar
+// fields this package may also be asked to serve are not
+// necessarily.
+func montSetup(m IntT, n int) (n0inv uint32, rr [MaxLimbs]uint32) {
+	n0inv = montN0Inv(m.v[0])
+
+	normalised := m.v[n-1]&0x80000000 != 0
+	var start int
+
+	if normalised {
+		// rr = R - m, computed as (0 - m) in n limbs, which is
+		// exactly 2^(32n) - m.
+		var borrow uint64
+		for j := 0; j < n; j++ {
+			d := uint64(0) - uint64(m.v[j]) - borrow
+			rr[j] = uint32(d)
+			if d>>32 != 0 {
+				borrow = 1
+			} else {
+				borrow = 0
+			}
+		}
+		start = 32 * n
+	} else {
+		rr[0] = 1
+		start = 0
+	}
+
+	// A modulus of 1 makes everything zero and this loop spins
+	// harmlessly; nothing valid reaches here with one.
+	for i := start; i < 64*n; i++ {
+		var carry uint32
+		for j := 0; j < n; j++ {
+			hi := rr[j] >> 31
+			rr[j] = (rr[j] << 1) | carry
+			carry = hi
+		}
+		if carry != 0 || 0 <= limbsCmp(rr[:n], m.v[:n], n) {
+			limbsSub(rr[:n], m.v[:n], n)
+		}
+	}
+
+	return n0inv, rr
+}
+
+// MontCtx precomputes what repeated modular multiplication against
+// the same fixed, odd modulus needs, so that cost is paid once per
+// modulus rather than once per multiplication. m must be odd -- see
+// NewMontCtx. Unlike ModExp (a one-shot operation that sets this up
+// for itself), MontCtx is for a caller doing many multiplications
+// against the SAME modulus, such as a field or scalar group's
+// arithmetic -- see ToMont/FromMont/MulMod below.
+type MontCtx struct {
+	m     IntT
+	n     int
+	n0inv uint32
+	rr    [MaxLimbs]uint32 // R^2 mod m
+}
+
+// NewMontCtx builds a MontCtx for m, under the same three
+// preconditions ModExp itself checks: m must be odd, nonzero, and no
+// wider than MaxBits.
+func NewMontCtx(m IntT) (MontCtx, error) {
+	n := m.n
+
+	if n == 0 {
+		return MontCtx{}, errors.New("bignum: zero modulus")
+	}
+	if m.v[0]&1 == 0 {
+		return MontCtx{}, errors.New("bignum: modulus must be odd")
+	}
+	if MaxLimbs < n {
+		return MontCtx{}, errors.New("bignum: modulus wider than MaxBits")
+	}
+
+	n0inv, rr := montSetup(m, n)
+	return MontCtx{m: m, n: n, n0inv: n0inv, rr: rr}, nil
+}
+
+// MustMontCtx is NewMontCtx, panicking on error -- for a package-level
+// var built from a fixed, known-good modulus (a field prime, a
+// curve's order), where a failure would mean the constant itself is
+// wrong, not bad input.
+func MustMontCtx(m IntT) MontCtx {
+	ctx, err := NewMontCtx(m)
+	if err != nil {
+		panic("bignum: " + err.Error())
+	}
+	return ctx
+}
+
+// ToMont converts a (which must be < ctx's modulus) into Montgomery
+// form: a*R mod m.
+func (ctx *MontCtx) ToMont(a IntT) IntT {
+	var av [MaxLimbs]uint32
+	copy(av[:a.n], a.v[:a.n])
+	var out [MaxLimbs]uint32
+	montMul(out[:], av[:], ctx.rr[:], ctx.m.v[:], ctx.n, ctx.n0inv)
+	return FromLimbs(out[:ctx.n])
+}
+
+// FromMont converts a Montgomery-form value (a*R mod m) back to
+// ordinary form -- multiplying by 1 is exactly what undoes the R
+// factor.
+func (ctx *MontCtx) FromMont(a IntT) IntT {
+	var av, one [MaxLimbs]uint32
+	copy(av[:a.n], a.v[:a.n])
+	one[0] = 1
+	var out [MaxLimbs]uint32
+	montMul(out[:], av[:], one[:], ctx.m.v[:], ctx.n, ctx.n0inv)
+	return FromLimbs(out[:ctx.n])
+}
+
+// MulMod computes a*b*R^-1 mod m for a, b already in Montgomery form
+// -- which IS their ordinary product, still in Montgomery form,
+// since each operand's extra factor of R cancels exactly one of the
+// R^-1 factors montMul divides out.
+func (ctx *MontCtx) MulMod(a, b IntT) IntT {
+	var av, bv [MaxLimbs]uint32
+	copy(av[:a.n], a.v[:a.n])
+	copy(bv[:b.n], b.v[:b.n])
+	var out [MaxLimbs]uint32
+	montMul(out[:], av[:], bv[:], ctx.m.v[:], ctx.n, ctx.n0inv)
+	return FromLimbs(out[:ctx.n])
+}
+
 // ModExp computes out = base^exp mod m.
 //
 // m MUST BE ODD: Montgomery reduction requires it, and every RSA modulus
@@ -257,64 +400,7 @@ func ModExp(base, exp, m IntT) (IntT, error) {
 		return IntT{}, errors.New("bignum: modulus wider than MaxBits")
 	}
 
-	n0inv := montN0Inv(m.v[0])
-
-	// R^2 mod m, needed to move values into Montgomery form.
-	//
-	// Computed by doubling 64n times starting from 1: that reaches
-	// 2^(32n) = R after the first 32n doublings, and R * 2^(32n) = R^2
-	// after the rest. Only shifts, compares and subtracts -- no
-	// division, which is the whole reason for using Montgomery here.
-	//
-	// The obvious shortcut is to write R mod m as R - m, since a single
-	// subtraction lands in range. THAT IS ONLY TRUE WHEN THE TOP BIT OF
-	// THE TOP LIMB IS SET. Every RSA modulus satisfies it -- their bit
-	// lengths are multiples of 8 and the high bit is always on -- but a
-	// modulus like 497 or 2^2000+1 does not, and taking the shortcut
-	// unconditionally silently produces zero for those. The shortcut
-	// below is GUARDED on that bit: it is taken only when the modulus
-	// is normalised, and the general (slower but always correct) path
-	// runs otherwise. An RSA modulus is always normalised; the scalar
-	// fields this package may also be asked to serve are not
-	// necessarily.
-	var rr [2*MaxLimbs + 1]uint32
-	{
-		normalised := m.v[n-1]&0x80000000 != 0
-		var start int
-
-		if normalised {
-			// rr = R - m, computed as (0 - m) in n limbs, which is
-			// exactly 2^(32n) - m.
-			var borrow uint64
-			for j := 0; j < n; j++ {
-				d := uint64(0) - uint64(m.v[j]) - borrow
-				rr[j] = uint32(d)
-				if d>>32 != 0 {
-					borrow = 1
-				} else {
-					borrow = 0
-				}
-			}
-			start = 32 * n
-		} else {
-			rr[0] = 1
-			start = 0
-		}
-
-		// A modulus of 1 makes everything zero and this loop spins
-		// harmlessly; nothing valid reaches here with one.
-		for i := start; i < 64*n; i++ {
-			var carry uint32
-			for j := 0; j < n; j++ {
-				hi := rr[j] >> 31
-				rr[j] = (rr[j] << 1) | carry
-				carry = hi
-			}
-			if carry != 0 || 0 <= limbsCmp(rr[:n], m.v[:n], n) {
-				limbsSub(rr[:n], m.v[:n], n)
-			}
-		}
-	}
+	n0inv, rr := montSetup(m, n)
 
 	// x = base mod m, in Montgomery form.
 	//
