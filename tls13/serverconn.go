@@ -70,23 +70,19 @@ type ServerConnT struct {
 
 // NewServer creates a server connection presenting certDER (leaf
 // first; just one self-signed leaf for now) and signing with the
-// Ed25519 seed matching that leaf's public key. send is called with
-// ciphertext (or, before encryption starts, plaintext records) to put
-// on the wire; data is called with decrypted application data.
+// Ed25519 seed matching that leaf's public key.
 //
 // Unlike ClientConnT, there is no Start: a server never speaks first,
-// so the handshake begins the moment Feed delivers a ClientHello.
-// There is also no SetVerify, since there is no client certificate to
-// authenticate yet -- the identity to present is supplied here
-// instead.
-func NewServer(certDER [][]byte, seed [32]byte, send SendFuncT, data DataFuncT) *ServerConnT {
+// so the handshake begins the moment ProcessIncoming delivers a
+// ClientHello. There is also no SetVerify, since there is no client
+// certificate to authenticate yet -- the identity to present is
+// supplied here instead.
+func NewServer(certDER [][]byte, seed [32]byte) *ServerConnT {
 	s := &ServerConnT{
 		certDER: certDER,
 		seed:    seed,
 		state:   serverStateWaitCH,
 	}
-	s.send = send
-	s.data = data
 	s.recBody = newFixedBuf(s.recBodyArr[:])
 	s.hsBody = newFixedBuf(s.hsBodyArr[:])
 	s.certBody = newFixedBuf(s.certBodyArr[:])
@@ -105,12 +101,14 @@ func (s *ServerConnT) SetClientVerify(now int64, findRoot RootFinderT) {
 	s.clientFindRootSet = findRoot != nil
 }
 
-// Feed delivers ciphertext (or plaintext, before encryption starts)
-// read from the transport. The shared reassembly loop lives in
+// ProcessIncoming processes ciphertext (or, before the handshake
+// completes, plaintext) read from the transport, returning bytes to
+// write back, any decrypted application data, and an error if the
+// connection failed. The shared reassembly loop lives in
 // connCoreT.feed; hsBufferFor and processHandshakeMsg are this side's
 // own answers to the two things it needs from a ServerConnT.
-func (s *ServerConnT) Feed(data []byte) {
-	s.feed(data, s.hsBufferFor, s.processHandshakeMsg)
+func (s *ServerConnT) ProcessIncoming(incoming []byte) ([]byte, []byte, error) {
+	return s.feed(incoming, s.hsBufferFor, s.processHandshakeMsg)
 }
 
 // Progress reports handshake progress, for diagnosing a flight that

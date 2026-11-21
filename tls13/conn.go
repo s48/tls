@@ -8,11 +8,11 @@
 //
 // -- transport agnostic, on purpose --
 //
-// Neither ClientConnT nor ServerConnT ever touches a socket. Ciphertext
-// arrives through Feed and leaves through the send callback passed to
-// New/NewServer, so the same connection can run against any
-// transport; cmd/tlsclient and cmd/tlsserver wire them to a real
-// net.Conn.
+// Neither ClientConnT nor ServerConnT ever touches a socket.
+// Ciphertext arrives through ProcessIncoming and outgoing bytes come
+// back as its return value (see tlsconn.go's TlsConnT interface),
+// so the same connection can run against any transport; cmd/tlsclient
+// and cmd/tlsserver wire them to a real net.Conn.
 //
 // -- one suite, one group --
 //
@@ -49,13 +49,6 @@ import (
 	"tls13/crypto/sha256"
 	"tls13/internal/x509"
 )
-
-// SendFuncT is called with ciphertext (or, before the handshake
-// encrypts, plaintext records) to put on the wire.
-type SendFuncT func(data []byte)
-
-// DataFuncT is called with decrypted application data.
-type DataFuncT func(data []byte)
 
 type connStateT uint8
 
@@ -118,14 +111,9 @@ type ClientConnT struct {
 }
 
 // New creates a connection for host (used for SNI, and compared
-// against the server's certificate during verification). send is
-// called with ciphertext to put on the wire; data is called with
-// decrypted application data. Both may be called re-entrantly from
-// Feed.
-func New(host string, send SendFuncT, data DataFuncT) *ClientConnT {
+// against the server's certificate during verification).
+func New(host string) *ClientConnT {
 	c := &ClientConnT{host: host, state: stateInit}
-	c.send = send
-	c.data = data
 	c.recBody = newFixedBuf(c.recBodyArr[:])
 	c.hsBody = newFixedBuf(c.hsBodyArr[:])
 	c.certBody = newFixedBuf(c.certBodyArr[:])
@@ -152,24 +140,25 @@ func (c *ClientConnT) SetClientCert(certDER [][]byte, seed [32]byte) {
 	c.hasClientCert = true
 }
 
-// Start builds and sends the ClientHello. It refuses (returning an
-// error without sending anything) unless SetVerify was called first.
-func (c *ClientConnT) Start() error {
+// Start builds the ClientHello and returns the bytes to write to the
+// transport. It refuses (returning an error and no bytes) unless
+// SetVerify was called first.
+func (c *ClientConnT) Start() ([]byte, error) {
 	if !c.findRootSet {
-		return errors.New("tls13: SetVerify must be configured")
+		return nil, errors.New("tls13: SetVerify must be configured")
 	}
 
 	_, err := rand.Read(c.clientRandom[:])
 	if err != nil {
-		return err
+		return nil, err
 	}
 	_, err = rand.Read(c.sessionID[:])
 	if err != nil {
-		return err
+		return nil, err
 	}
 	_, err = rand.Read(c.priv[:])
 	if err != nil {
-		return err
+		return nil, err
 	}
 	c.pub = curve25519.X25519PublicKey(c.priv)
 
@@ -180,12 +169,12 @@ func (c *ClientConnT) Start() error {
 	buildClientHello(c, w)
 	if w.over {
 		c.fail("tls13: ClientHello did not fit")
-		return c.err
+		return c.drainOut(), c.err
 	}
 
 	c.sendHandshake(hsClientHello, w.bytesWritten())
 	if c.Failed() {
-		return c.Err()
+		return c.drainOut(), c.Err()
 	}
 
 	// The dummy ChangeCipherSpec of middlebox compatibility mode: not
@@ -193,19 +182,21 @@ func (c *ClientConnT) Start() error {
 	// looks like a TLS 1.2 resumption to things on the path.
 	c.sendRecord(recChangeCipherSpec, []byte{1})
 	if c.Failed() {
-		return c.Err()
+		return c.drainOut(), c.Err()
 	}
 
 	c.state = stateWaitSH
-	return nil
+	return c.drainOut(), nil
 }
 
-// Feed delivers ciphertext (or plaintext, before encryption starts)
-// read from the transport. The shared reassembly loop lives in
+// ProcessIncoming processes ciphertext (or, before the handshake
+// completes, plaintext) read from the transport, returning bytes to
+// write back, any decrypted application data, and an error if the
+// connection failed. The shared reassembly loop lives in
 // connCoreT.feed; hsBufferFor and processHandshakeMsg are this side's
 // own answers to the two things it needs from a ClientConnT.
-func (c *ClientConnT) Feed(data []byte) {
-	c.feed(data, c.hsBufferFor, c.processHandshakeMsg)
+func (c *ClientConnT) ProcessIncoming(incoming []byte) ([]byte, []byte, error) {
+	return c.feed(incoming, c.hsBufferFor, c.processHandshakeMsg)
 }
 
 // Progress reports handshake progress, for diagnosing a flight that

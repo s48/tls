@@ -45,20 +45,12 @@ func newSelfSignedIdentity(t *testing.T) (certDER [][]byte, seed [32]byte, leaf 
 func serveEchoOnce(t *testing.T, raw net.Conn, certDER [][]byte, seed [32]byte, chunkSize int, configure func(*ourtls.ServerConnT)) error {
 	t.Helper()
 
-	var sendErr error
-	send := func(d []byte) {
-		if sendErr == nil {
-			_, sendErr = raw.Write(d)
-		}
-	}
-	received := &bytes.Buffer{}
-	data := func(d []byte) { received.Write(d) }
-
-	s := ourtls.NewServer(certDER, seed, send, data)
+	s := ourtls.NewServer(certDER, seed)
 	if configure != nil {
 		configure(s)
 	}
 
+	received := &bytes.Buffer{}
 	size := chunkSize
 	if size <= 0 {
 		size = 4096
@@ -66,10 +58,16 @@ func serveEchoOnce(t *testing.T, raw net.Conn, certDER [][]byte, seed [32]byte, 
 	buf := make([]byte, size)
 	readUntil := func(done func() bool) {
 		for !done() {
-			raw.SetReadDeadline(time.Now().Add(3 * time.Second))
+			raw.SetReadDeadline(time.Now().Add(10 * time.Second))
 			n, err := raw.Read(buf)
 			if 0 < n {
-				s.Feed(buf[:n])
+				out, appData, _ := s.ProcessIncoming(buf[:n])
+				if 0 < len(out) {
+					raw.Write(out)
+				}
+				if 0 < len(appData) {
+					received.Write(appData)
+				}
 			}
 			if err != nil {
 				return
@@ -77,7 +75,7 @@ func serveEchoOnce(t *testing.T, raw net.Conn, certDER [][]byte, seed [32]byte, 
 		}
 	}
 
-	readUntil(func() bool { return s.Established() || s.Failed() || s.Closed() })
+	readUntil(func() bool { return s.Status() != ourtls.StatusHandshaking })
 	if s.Failed() {
 		t.Logf("server handshake failed: %v", s.Err())
 		return s.Err()
@@ -88,7 +86,11 @@ func serveEchoOnce(t *testing.T, raw net.Conn, certDER [][]byte, seed [32]byte, 
 		return s.Err()
 	}
 	if 0 < received.Len() {
-		s.Write(append([]byte("echo:"), received.Bytes()...))
+		out, err := s.Send(append([]byte("echo:"), received.Bytes()...))
+		if err != nil {
+			return err
+		}
+		raw.Write(out)
 	}
 	return nil
 }
@@ -132,12 +134,13 @@ func TestServerHandshakeAndEcho(t *testing.T) {
 	c, raw, received := dialClient(t, addr, "localhost")
 	c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
 
-	err := c.Start()
+	out, err := c.Start()
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	raw.Write(out)
 
-	pumpClient(c, raw, 0)
+	pumpClient(c, raw, received, 0)
 	if c.Failed() {
 		t.Fatalf("handshake failed: %v", c.Err())
 	}
@@ -145,12 +148,13 @@ func TestServerHandshakeAndEcho(t *testing.T) {
 		t.Fatalf("handshake did not establish")
 	}
 
-	err = c.Write([]byte("ping"))
+	out, err = c.Send([]byte("ping"))
 	if err != nil {
-		t.Fatalf("Write: %v", err)
+		t.Fatalf("Send: %v", err)
 	}
+	raw.Write(out)
 
-	pumpUntil(c, raw, 0, func() bool { return 0 < received.Len() || c.Failed() })
+	pumpUntil(c, raw, received, 0, func() bool { return 0 < received.Len() || c.Failed() })
 	if c.Failed() {
 		t.Fatalf("failed waiting for echo: %v", c.Err())
 	}
@@ -178,12 +182,13 @@ func TestServerHandshakeSmallChunks(t *testing.T) {
 			c, raw, _ := dialClient(t, addr, "localhost")
 			c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
 
-			err := c.Start()
+			out, err := c.Start()
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
+			raw.Write(out)
 
-			pumpClient(c, raw, 0)
+			pumpClient(c, raw, nil, 0)
 			if c.Failed() {
 				t.Fatalf("handshake failed with server chunk size %d: %v", chunk, c.Err())
 			}
@@ -191,7 +196,8 @@ func TestServerHandshakeSmallChunks(t *testing.T) {
 				t.Fatalf("handshake did not establish with server chunk size %d", chunk)
 			}
 
-			c.Close()
+			closeOut, _ := c.Close()
+			raw.Write(closeOut)
 			wg.Wait()
 		})
 	}
@@ -252,10 +258,10 @@ func TestServerRejectsMalformedClientHello(t *testing.T) {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
 			certDER, seed, _ := newSelfSignedIdentity(t)
-			s := ourtls.NewServer(certDER, seed, func(d []byte) {}, func(d []byte) {})
+			s := ourtls.NewServer(certDER, seed)
 
 			raw := buildRawClientHello(c.suite, c.includeSupportedVersions, c.includeX25519KeyShare)
-			s.Feed(raw) // must not panic
+			s.ProcessIncoming(raw) // must not panic
 
 			if !s.Failed() {
 				t.Fatalf("expected the server to fail on a malformed ClientHello, got Failed()=false")
@@ -281,11 +287,12 @@ func TestServerAnswersCloseNotifyBeforeClosing(t *testing.T) {
 
 	c, raw, _ := dialClient(t, addr, "localhost")
 	c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
-	err := c.Start()
+	out, err := c.Start()
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	pumpClient(c, raw, 0)
+	raw.Write(out)
+	pumpClient(c, raw, nil, 0)
 	if c.Failed() {
 		t.Fatalf("client handshake failed: %v", c.Err())
 	}
@@ -293,9 +300,10 @@ func TestServerAnswersCloseNotifyBeforeClosing(t *testing.T) {
 		t.Fatalf("client did not establish")
 	}
 
-	c.Close() // sends close_notify
+	closeOut, _ := c.Close() // sends close_notify
+	raw.Write(closeOut)
 
-	raw.SetReadDeadline(time.Now().Add(3 * time.Second))
+	raw.SetReadDeadline(time.Now().Add(10 * time.Second))
 	buf := make([]byte, 64)
 	n, err := raw.Read(buf)
 	if n == 0 {
@@ -324,12 +332,13 @@ func TestMTLSWithClientVerify(t *testing.T) {
 	c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
 	c.SetClientCert(clientCertDER, clientSeed)
 
-	err := c.Start()
+	out, err := c.Start()
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	raw.Write(out)
 
-	pumpClient(c, raw, 0)
+	pumpClient(c, raw, received, 0)
 	if c.Failed() {
 		t.Fatalf("handshake failed: %v", c.Err())
 	}
@@ -337,12 +346,13 @@ func TestMTLSWithClientVerify(t *testing.T) {
 		t.Fatalf("handshake did not establish")
 	}
 
-	err = c.Write([]byte("ping"))
+	out, err = c.Send([]byte("ping"))
 	if err != nil {
-		t.Fatalf("Write: %v", err)
+		t.Fatalf("Send: %v", err)
 	}
+	raw.Write(out)
 
-	pumpUntil(c, raw, 0, func() bool { return 0 < received.Len() || c.Failed() })
+	pumpUntil(c, raw, received, 0, func() bool { return 0 < received.Len() || c.Failed() })
 	if c.Failed() {
 		t.Fatalf("failed waiting for echo: %v", c.Err())
 	}
@@ -379,11 +389,12 @@ func TestMTLSRequiredButClientDeclines(t *testing.T) {
 	// No SetClientCert: the client answers CertificateRequest with an
 	// empty Certificate, the compliant way to decline.
 
-	err := c.Start()
+	out, err := c.Start()
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	pumpClient(c, raw, 0)
+	raw.Write(out)
+	pumpClient(c, raw, nil, 0)
 
 	wg.Wait()
 	err = <-serverErr
@@ -410,11 +421,12 @@ func TestMTLSClientCertNotTrusted(t *testing.T) {
 	c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
 	c.SetClientCert(clientCertDER, clientSeed)
 
-	err := c.Start()
+	out, err := c.Start()
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	pumpClient(c, raw, 0)
+	raw.Write(out)
+	pumpClient(c, raw, nil, 0)
 
 	wg.Wait()
 	err = <-serverErr

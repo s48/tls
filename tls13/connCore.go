@@ -1,9 +1,16 @@
 // This file holds everything that is genuinely identical between a
 // client connection (ClientConnT, conn.go) and a server connection
 // (ServerConnT, serverconn.go): the record layer, handshake-message
-// reassembly, and the handful of public methods (Write, Close,
-// Progress's counters) whose logic never actually depended on which
-// side of the handshake they were running.
+// reassembly, and the handful of public methods (Send, Close,
+// Status, Progress's counters) whose logic never actually depended
+// on which side of the handshake they were running.
+//
+// Neither side ever calls out to a send/data callback or touches a
+// transport: outgoing bytes accumulate in outBuf and decrypted
+// application data in appBuf, both drained (returned, then cleared)
+// by whichever public method -- ProcessIncoming, Send, Close, or
+// ClientConnT's own Start -- just produced them. See tlsconn.go for
+// the TlsConnT interface this makes both sides satisfy.
 //
 // What's NOT here, on purpose: the state machine's own constants and
 // transition logic (a client speaks first via Start; a server never
@@ -43,20 +50,37 @@ type hsBufferFuncT func(hsType byte) bufferT
 // message, never-) reassembled handshake message.
 type dispatchHSFuncT func(hsType byte, body []byte, complete bool)
 
-// phaseT is the coarse lifecycle connCoreT itself needs to decide
-// whether to keep processing: still handshaking, established, closed,
-// or failed. The finer-grained "which message is expected next" state
-// is role-specific (connStateT, serverStateT) and lives on
-// ClientConnT/ServerConnT, which keep it in step with phaseT at the few
-// points where it changes.
-type phaseT uint8
+// TlsStatusT is a connection's coarse lifecycle state: still
+// handshaking, established, closed, or failed. It is both
+// connCoreT's own internal status field's type (below) and what
+// TlsConnT.Status (tlsconn.go) exposes -- the same enum, not two
+// translated between. The finer-grained "which message is expected
+// next" state is role-specific (connStateT, serverStateT) and lives
+// on ClientConnT/ServerConnT, which keep it in step with status at
+// the few points where it changes.
+type TlsStatusT uint8
 
 const (
-	phaseHandshaking phaseT = iota
-	phaseEstablished
-	phaseClosed
-	phaseFailed
+	StatusHandshaking TlsStatusT = iota
+	StatusEstablished
+	StatusClosed
+	StatusFailed
 )
+
+func (s TlsStatusT) String() string {
+	switch s {
+	case StatusHandshaking:
+		return "handshaking"
+	case StatusEstablished:
+		return "established"
+	case StatusClosed:
+		return "closed"
+	case StatusFailed:
+		return "failed"
+	default:
+		return "unknown"
+	}
+}
 
 // connCoreT holds the state and logic that is identical regardless of
 // which side of the handshake is running: record protection in both
@@ -65,11 +89,12 @@ const (
 // Progress's counters) whose bodies never actually touched
 // role-specific state.
 type connCoreT struct {
-	send SendFuncT
-	data DataFuncT
+	outBuf []byte // bytes queued for the transport, drained by ProcessIncoming/Send/Close/Start
+	appBuf []byte // decrypted application data queued, drained by ProcessIncoming
 
 	err error
-	ph  phaseT
+
+	status TlsStatusT // see TlsStatusT's own comment just above
 
 	// peerAuthOk reports whether the peer has been authenticated -- a
 	// verified certificate chain or pin for a ClientConnT, a verified
@@ -126,62 +151,87 @@ type connCoreT struct {
 	hsDst       bufferT // hsBody, or (ClientConnT only) certBody
 }
 
-func (core *connCoreT) Failed() bool      { return core.ph == phaseFailed }
-func (core *connCoreT) Closed() bool      { return core.ph == phaseClosed }
-func (core *connCoreT) Established() bool { return core.ph == phaseEstablished }
+func (core *connCoreT) Failed() bool      { return core.status == StatusFailed }
+func (core *connCoreT) Closed() bool      { return core.status == StatusClosed }
+func (core *connCoreT) Established() bool { return core.status == StatusEstablished }
 
 // Err is nil unless something went wrong.
 func (core *connCoreT) Err() error {
-	if core.ph != phaseFailed {
+	if core.status != StatusFailed {
 		return nil
 	}
 	return core.err
 }
 
 func (core *connCoreT) fail(why string) {
-	if core.ph == phaseFailed {
+	if core.status == StatusFailed {
 		return
 	}
-	core.ph = phaseFailed
+	core.status = StatusFailed
 	core.err = errors.New(why)
 }
 
-func (core *connCoreT) markClosed()      { core.ph = phaseClosed }
-func (core *connCoreT) markEstablished() { core.ph = phaseEstablished }
+func (core *connCoreT) markClosed()      { core.status = StatusClosed }
+func (core *connCoreT) markEstablished() { core.status = StatusEstablished }
 
-// Write sends application data. It fails before the handshake
-// completes.
+// drainOut returns and clears the bytes queued for the transport
+// since the last drain.
+func (core *connCoreT) drainOut() []byte {
+	out := core.outBuf
+	core.outBuf = nil
+	return out
+}
+
+// drainApp returns and clears the decrypted application data queued
+// since the last drain.
+func (core *connCoreT) drainApp() []byte {
+	app := core.appBuf
+	core.appBuf = nil
+	return app
+}
+
+// Status reports the connection's coarse lifecycle state.
+func (core *connCoreT) Status() TlsStatusT { return core.status }
+
+// Send encrypts appData and returns the bytes to write to the
+// transport. It fails before the handshake completes.
 //
 // Checked as two explicit conditions -- Established() AND
 // peerAuthOk -- deliberately never collapsed into one derived flag,
 // so that deferring authentication (chain/pin verification on the
-// client side; a future client certificate on the server side) can
-// never quietly become skipping it.
-func (core *connCoreT) Write(data []byte) error {
+// client side; a client certificate on the server side) can never
+// quietly become skipping it.
+func (core *connCoreT) Send(appData []byte) ([]byte, error) {
 	if !core.Established() || !core.peerAuthOk {
-		return errors.New("tls13: connection is not established")
+		return nil, errors.New("tls13: connection is not established")
 	}
-	for 0 < len(data) {
-		n := len(data)
+	for 0 < len(appData) {
+		n := len(appData)
 		if 16384 < n {
 			n = 16384
 		}
-		core.sendRecord(recApplicationData, data[:n])
-		data = data[n:]
+		core.sendRecord(recApplicationData, appData[:n])
+		appData = appData[n:]
 		if core.Failed() {
-			return core.err
+			return core.drainOut(), core.err
 		}
 	}
-	return nil
+	return core.drainOut(), nil
 }
 
-// Close sends close_notify. The underlying transport may be closed
-// immediately after; waiting for the peer's reply buys nothing here.
-func (core *connCoreT) Close() {
+// Close sends close_notify and returns the bytes to write to the
+// transport. The underlying transport may be closed immediately
+// after; waiting for the peer's reply buys nothing here.
+func (core *connCoreT) Close() ([]byte, error) {
 	if core.Established() {
 		core.sendAlert(1, 0) // warning, close_notify
 	}
+	failed := core.Failed()
 	core.markClosed()
+	if failed {
+		return core.drainOut(), core.err
+	}
+	return core.drainOut(), nil
 }
 
 // progress reports the counters behind Progress; the state byte
@@ -206,7 +256,7 @@ func (core *connCoreT) sendRecord(recType byte, body []byte) {
 			core.fail(err.Error())
 			return
 		}
-		core.send(out)
+		core.outBuf = append(core.outBuf, out...)
 		return
 	}
 
@@ -216,7 +266,7 @@ func (core *connCoreT) sendRecord(recType byte, body []byte) {
 		return
 	}
 	core.txSeq++
-	core.send(out)
+	core.outBuf = append(core.outBuf, out...)
 }
 
 func (core *connCoreT) sendAlert(level, desc byte) {
@@ -253,7 +303,12 @@ func (core *connCoreT) sendHandshake(hsType byte, body []byte) {
 // arrive split across many calls. hsBufferFor and dispatchHS supply
 // the role-specific handling a reassembled handshake message needs;
 // see ClientConnT.Feed/ServerConnT.Feed, the only callers.
-func (core *connCoreT) feed(data []byte, hsBufferFor hsBufferFuncT, dispatchHS dispatchHSFuncT) {
+func (core *connCoreT) feed(
+	data []byte,
+	hsBufferFor hsBufferFuncT,
+	dispatchHS dispatchHSFuncT,
+) ([]byte, []byte, error) {
+
 	for 0 < len(data) && !core.Failed() && !core.Closed() {
 
 		if core.recWant == 0 {
@@ -266,13 +321,13 @@ func (core *connCoreT) feed(data []byte, hsBufferFor hsBufferFuncT, dispatchHS d
 			data = data[take:]
 
 			if core.recHeaderLen < 5 {
-				return
+				return core.drainOut(), core.drainApp(), core.Err()
 			}
 
 			body := int(core.recHeader[3])<<8 | int(core.recHeader[4])
 			if maxRecord < body {
 				core.fail("tls13: oversized record")
-				return
+				return core.drainOut(), core.drainApp(), core.Err()
 			}
 			core.recWant = body
 			core.recHeaderLen = 0
@@ -295,7 +350,7 @@ func (core *connCoreT) feed(data []byte, hsBufferFor hsBufferFuncT, dispatchHS d
 		n, err := core.recBody.Write(data[:take])
 		if err != nil {
 			core.fail("tls13: oversized record")
-			return
+			return core.drainOut(), core.drainApp(), core.Err()
 		}
 		data = data[n:]
 
@@ -309,6 +364,7 @@ func (core *connCoreT) feed(data []byte, hsBufferFor hsBufferFuncT, dispatchHS d
 			core.processRecord(recType, body, hsBufferFor, dispatchHS)
 		}
 	}
+	return core.drainOut(), core.drainApp(), core.Err()
 }
 
 // processRecord handles one fully-reassembled record. Ported from
@@ -347,13 +403,13 @@ func (core *connCoreT) processRecord(recType byte, body []byte, hsBufferFor hsBu
 
 	case recApplicationData:
 		// peerAuthOk as well as Established() -- see the comment on
-		// Write for why this is never collapsed into one flag.
+		// Send for why this is never collapsed into one flag.
 		if !core.Established() || !core.peerAuthOk {
 			core.fail("tls13: early application data")
 			return
 		}
-		if 0 < len(body) && core.data != nil {
-			core.data(body)
+		if 0 < len(body) {
+			core.appBuf = append(core.appBuf, body...)
 		}
 
 	case recAlert:

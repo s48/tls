@@ -103,7 +103,7 @@ func serverEcho(t *testing.T, raw net.Conn, cfg *tls.Config) {
 		return
 	}
 	buf := make([]byte, 4096)
-	sc.SetReadDeadline(time.Now().Add(3 * time.Second))
+	sc.SetReadDeadline(time.Now().Add(10 * time.Second))
 	n, err := sc.Read(buf)
 	if err != nil && err != io.EOF {
 		t.Logf("server read: %v", err)
@@ -140,27 +140,38 @@ func listenAndServe(t *testing.T, cfg *tls.Config) (addr string, wg *sync.WaitGr
 }
 
 // pumpClient reads from raw in chunkSize-sized pieces (0 means a
-// generous default) and feeds each piece to c, until c establishes,
-// fails, or closes, or a read fails (e.g. on timeout or EOF).
-func pumpClient(c *ourtls.ClientConnT, raw net.Conn, chunkSize int) {
-	pumpUntil(c, raw, chunkSize, func() bool {
-		return c.Established() || c.Failed() || c.Closed()
+// generous default) and feeds each piece to c, writing back whatever
+// ProcessIncoming returns and appending any application data to
+// received (if not nil), until c establishes, fails, or closes, or a
+// read fails (e.g. on timeout or EOF).
+func pumpClient(c *ourtls.ClientConnT, raw net.Conn, received *bytes.Buffer, chunkSize int) {
+	pumpUntil(c, raw, received, chunkSize, func() bool {
+		return c.Status() != ourtls.StatusHandshaking
 	})
 }
 
 // pumpUntil is pumpClient's general form: it keeps reading/feeding
 // until done reports true or a read fails.
-func pumpUntil(c *ourtls.ClientConnT, raw net.Conn, chunkSize int, done func() bool) {
+func pumpUntil(c *ourtls.ClientConnT, raw net.Conn, received *bytes.Buffer, chunkSize int, done func() bool) {
 	size := chunkSize
 	if size <= 0 {
 		size = 4096
 	}
 	buf := make([]byte, size)
 	for !done() {
-		raw.SetReadDeadline(time.Now().Add(2 * time.Second))
+		// 10s, not 2-3s: under go test -race, an mTLS flight's extra
+		// signing/verification work occasionally pushes a single read
+		// past a shorter deadline -- observed directly, not a guess.
+		raw.SetReadDeadline(time.Now().Add(10 * time.Second))
 		n, err := raw.Read(buf)
 		if 0 < n {
-			c.Feed(buf[:n])
+			out, appData, _ := c.ProcessIncoming(buf[:n])
+			if 0 < len(out) {
+				raw.Write(out)
+			}
+			if received != nil && 0 < len(appData) {
+				received.Write(appData)
+			}
 		}
 		if err != nil {
 			return
@@ -168,9 +179,9 @@ func pumpUntil(c *ourtls.ClientConnT, raw net.Conn, chunkSize int, done func() b
 	}
 }
 
-// dialClient dials addr and wraps the connection in a tls13.ClientConnT
-// whose send callback writes to that socket and whose data callback
-// appends to received.
+// dialClient dials addr and wraps the connection in a tls13.ClientConnT.
+// received is where the caller should look for application data
+// pumpClient/pumpUntil collects via ProcessIncoming.
 func dialClient(t *testing.T, addr, host string) (c *ourtls.ClientConnT, raw net.Conn, received *bytes.Buffer) {
 	t.Helper()
 	raw, err := net.Dial("tcp", addr)
@@ -180,16 +191,12 @@ func dialClient(t *testing.T, addr, host string) (c *ourtls.ClientConnT, raw net
 	t.Cleanup(func() { raw.Close() })
 
 	received = &bytes.Buffer{}
-	c = ourtls.New(host, func(d []byte) {
-		raw.Write(d)
-	}, func(d []byte) {
-		received.Write(d)
-	})
+	c = ourtls.New(host)
 	return c, raw, received
 }
 
-// TestHandshakeAndEcho runs a full handshake, a Write, and checks the
-// server's echo arrives through the data callback.
+// TestHandshakeAndEcho runs a full handshake, a Send, and checks the
+// server's echo arrives through ProcessIncoming's returned appData.
 func TestHandshakeAndEcho(t *testing.T) {
 	cfg, leaf := newSelfSignedServer(t)
 	addr, wg := listenAndServe(t, cfg)
@@ -197,12 +204,13 @@ func TestHandshakeAndEcho(t *testing.T) {
 	c, raw, received := dialClient(t, addr, "localhost")
 	c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
 
-	err := c.Start()
+	out, err := c.Start()
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	raw.Write(out)
 
-	pumpClient(c, raw, 0)
+	pumpClient(c, raw, received, 0)
 	if c.Failed() {
 		t.Fatalf("handshake failed: %v", c.Err())
 	}
@@ -210,12 +218,13 @@ func TestHandshakeAndEcho(t *testing.T) {
 		t.Fatalf("handshake did not establish")
 	}
 
-	err = c.Write([]byte("ping"))
+	out, err = c.Send([]byte("ping"))
 	if err != nil {
-		t.Fatalf("Write: %v", err)
+		t.Fatalf("Send: %v", err)
 	}
+	raw.Write(out)
 
-	pumpUntil(c, raw, 0, func() bool { return 0 < received.Len() || c.Failed() })
+	pumpUntil(c, raw, received, 0, func() bool { return 0 < received.Len() || c.Failed() })
 	if c.Failed() {
 		t.Fatalf("failed waiting for echo: %v", c.Err())
 	}
@@ -241,12 +250,13 @@ func TestHandshakeSmallChunks(t *testing.T) {
 			c, raw, _ := dialClient(t, addr, "localhost")
 			c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
 
-			err := c.Start()
+			out, err := c.Start()
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
+			raw.Write(out)
 
-			pumpClient(c, raw, chunk)
+			pumpClient(c, raw, nil, chunk)
 			if c.Failed() {
 				t.Fatalf("handshake failed with chunk size %d: %v", chunk, c.Err())
 			}
@@ -254,7 +264,8 @@ func TestHandshakeSmallChunks(t *testing.T) {
 				t.Fatalf("handshake did not establish with chunk size %d", chunk)
 			}
 
-			c.Close()
+			closeOut, _ := c.Close()
+			raw.Write(closeOut)
 			wg.Wait()
 		})
 	}
@@ -283,20 +294,21 @@ func TestUntrustedRootBlocksApplicationData(t *testing.T) {
 	c, raw, _ := dialClient(t, addr, "localhost")
 	c.SetVerify(time.Now().Unix(), noRootFinder)
 
-	err := c.Start()
+	out, err := c.Start()
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	raw.Write(out)
 
-	pumpClient(c, raw, 0)
+	pumpClient(c, raw, nil, 0)
 
 	if !c.Failed() {
 		t.Fatalf("expected the connection to fail on an untrusted root, got established=%v closed=%v",
 			c.Established(), c.Closed())
 	}
-	err = c.Write([]byte("should not be allowed"))
+	_, err = c.Send([]byte("should not be allowed"))
 	if err == nil {
-		t.Fatalf("Write succeeded on a connection with an unverified chain")
+		t.Fatalf("Send succeeded on a connection with an unverified chain")
 	}
 
 	wg.Wait()
@@ -306,12 +318,13 @@ func TestUntrustedRootBlocksApplicationData(t *testing.T) {
 // SetVerify must be called before Start, or it refuses before
 // sending anything.
 func TestStartRefusesWithoutAuthConfigured(t *testing.T) {
-	c := ourtls.New("localhost", func(d []byte) {
-		t.Fatalf("must not send anything: %v", d)
-	}, func(d []byte) {})
+	c := ourtls.New("localhost")
 
-	err := c.Start()
+	out, err := c.Start()
 	if err == nil {
 		t.Fatalf("expected Start to refuse without SetVerify configured")
+	}
+	if 0 < len(out) {
+		t.Fatalf("Start returned %d bytes despite refusing", len(out))
 	}
 }

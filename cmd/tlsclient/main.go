@@ -68,18 +68,7 @@ func main() {
 	}
 	defer raw.Close()
 
-	var sendErr error
-	send := func(data []byte) {
-		if sendErr != nil {
-			return
-		}
-		_, sendErr = raw.Write(data)
-	}
-	data := func(p []byte) {
-		os.Stdout.Write(p)
-	}
-
-	conn := tls13.New(host, send, data)
+	conn := tls13.New(host)
 	conn.SetVerify(time.Now().Unix(), serverCA.Find)
 
 	if *certPath != "" {
@@ -96,51 +85,60 @@ func main() {
 		conn.SetClientCert([][]byte{certDER}, seed)
 	}
 
-	err = conn.Start()
+	out, err := conn.Start()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "start: %v\n", err)
 		os.Exit(1)
 	}
-	if sendErr != nil {
-		fmt.Fprintf(os.Stderr, "write: %v\n", sendErr)
+	_, err = raw.Write(out)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "write: %v\n", err)
 		os.Exit(1)
 	}
 
 	sentRequest := false
 	buf := make([]byte, 4096)
-	for !conn.Closed() {
+	for conn.Status() != tls13.StatusClosed {
 		n, readErr := raw.Read(buf)
 		if 0 < n {
-			conn.Feed(buf[:n])
-		}
-		if conn.Failed() {
-			fmt.Fprintf(os.Stderr, "tls: %v\n", conn.Err())
-			os.Exit(1)
-		}
-		if sendErr != nil {
-			fmt.Fprintf(os.Stderr, "write: %v\n", sendErr)
-			os.Exit(1)
-		}
-		if !sentRequest && conn.Established() {
-			sentRequest = true
-			req := "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n"
-			err := conn.Write([]byte(req))
+			out, appData, err := conn.ProcessIncoming(buf[:n])
+			if 0 < len(out) {
+				_, writeErr := raw.Write(out)
+				if writeErr != nil {
+					fmt.Fprintf(os.Stderr, "write: %v\n", writeErr)
+					os.Exit(1)
+				}
+			}
+			if 0 < len(appData) {
+				os.Stdout.Write(appData)
+			}
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "write: %v\n", err)
+				fmt.Fprintf(os.Stderr, "tls: %v\n", err)
 				os.Exit(1)
 			}
-			if sendErr != nil {
-				fmt.Fprintf(os.Stderr, "write: %v\n", sendErr)
-				os.Exit(1)
+			if !sentRequest && conn.Status() == tls13.StatusEstablished {
+				sentRequest = true
+				req := "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n"
+				sendOut, sendErr := conn.Send([]byte(req))
+				if sendErr != nil {
+					fmt.Fprintf(os.Stderr, "write: %v\n", sendErr)
+					os.Exit(1)
+				}
+				_, writeErr := raw.Write(sendOut)
+				if writeErr != nil {
+					fmt.Fprintf(os.Stderr, "write: %v\n", writeErr)
+					os.Exit(1)
+				}
 			}
 		}
 		if readErr != nil {
-			if readErr == io.EOF && sentRequest && !conn.Failed() {
+			if readErr == io.EOF && sentRequest && conn.Status() != tls13.StatusFailed {
 				break
 			}
 			fmt.Fprintf(os.Stderr, "read: %v\n", readErr)
 			os.Exit(1)
 		}
 	}
-	conn.Close()
+	closeOut, _ := conn.Close()
+	raw.Write(closeOut)
 }

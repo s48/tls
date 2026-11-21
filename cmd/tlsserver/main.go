@@ -91,52 +91,74 @@ func main() {
 func serve(raw net.Conn, certDER []byte, seed [32]byte, clientCAs *rootstore.StoreT) {
 	defer raw.Close()
 
-	var sendErr error
-	send := func(data []byte) {
-		if sendErr != nil {
-			return
-		}
-		_, sendErr = raw.Write(data)
-	}
-
-	sentResponse := false
-	var conn *tls13.ServerConnT
-	data := func(p []byte) {
-		if sentResponse || len(p) == 0 {
-			return
-		}
-		sentResponse = true
-		body := "hello from tlsserver\n"
-		resp := fmt.Sprintf(
-			"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-			len(body), body)
-		err := conn.Write([]byte(resp))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "write: %v\n", err)
-		}
-		// "Connection: close" at the HTTP layer needs a close_notify
-		// at the TLS layer too, or the client sits waiting for more.
-		conn.Close()
-	}
-
-	conn = tls13.NewServer([][]byte{certDER}, seed, send, data)
+	conn := tls13.NewServer([][]byte{certDER}, seed)
 	if clientCAs != nil {
 		conn.SetClientVerify(time.Now().Unix(), clientCAs.Find)
 	}
 
+	// logStatusChange prints every transition Status reports (there
+	// are at most three: handshaking -> established, then ->
+	// closed, or handshaking/established -> failed), not just the
+	// final outcome -- this program's only real exercise of the
+	// enum's full range, since nothing else here calls Status
+	// except the loop guard and the explicit check below.
+	remote := raw.RemoteAddr()
+	lastStatus := conn.Status()
+	logStatusChange := func() {
+		status := conn.Status()
+		if status != lastStatus {
+			fmt.Printf("%s: %s\n", remote, status)
+			lastStatus = status
+		}
+	}
+
+	sentResponse := false
 	buf := make([]byte, 4096)
-	for !conn.Closed() {
+	for conn.Status() != tls13.StatusClosed {
 		n, readErr := raw.Read(buf)
 		if 0 < n {
-			conn.Feed(buf[:n])
-		}
-		if conn.Failed() {
-			fmt.Fprintf(os.Stderr, "tls: %v\n", conn.Err())
-			return
-		}
-		if sendErr != nil {
-			fmt.Fprintf(os.Stderr, "write: %v\n", sendErr)
-			return
+			out, appData, err := conn.ProcessIncoming(buf[:n])
+			if 0 < len(out) {
+				_, writeErr := raw.Write(out)
+				if writeErr != nil {
+					return
+				}
+			}
+			logStatusChange()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s: tls: %v\n", remote, err)
+				return
+			}
+			// Established() AND peerAuthOk gate Send/inbound data
+			// inside the package itself (see connCoreT.Send's own
+			// comment for why that pair is never collapsed into
+			// one flag); checking Status() == StatusEstablished
+			// here too, before trusting appData at all, is this
+			// program's own belt-and-suspenders echo of the same
+			// discipline, not a requirement ProcessIncoming lacks.
+			if conn.Status() == tls13.StatusEstablished && !sentResponse && 0 < len(appData) {
+				sentResponse = true
+				body := "hello from tlsserver\n"
+				resp := fmt.Sprintf(
+					"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+					len(body), body)
+				sendOut, sendErr := conn.Send([]byte(resp))
+				if sendErr != nil {
+					fmt.Fprintf(os.Stderr, "%s: send: %v\n", remote, sendErr)
+					return
+				}
+				_, writeErr := raw.Write(sendOut)
+				if writeErr != nil {
+					return
+				}
+				// "Connection: close" at the HTTP layer needs a
+				// close_notify at the TLS layer too, or the client
+				// sits waiting for more.
+				closeOut, _ := conn.Close()
+				raw.Write(closeOut)
+				logStatusChange()
+				return
+			}
 		}
 		if readErr != nil {
 			return
