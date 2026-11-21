@@ -3,7 +3,7 @@
 // See conn.go's own header comment for the shared design points
 // (transport-agnostic, one suite, one group) and connCoreT.go for
 // everything this shares with ClientConnT (the record layer, handshake
-// reassembly, Write/Close/Progress).
+// reassembly, Send/Close/Progress).
 //
 // -- mutual TLS is mandatory --
 //
@@ -18,7 +18,6 @@ package tls13
 
 import (
 	"tls13/crypto/sha256"
-	"tls13/internal/x509"
 )
 
 type serverStateT uint8
@@ -38,33 +37,6 @@ type ServerConnT struct {
 	connCoreT
 
 	state serverStateT
-
-	// -- identity: supplied at construction, since there is no
-	// negotiation of what certificate to present (one leaf, one key,
-	// for the life of the process). --
-	certDER [][]byte
-	seed    [32]byte
-
-	// -- key exchange: the server's own ephemeral X25519 keypair,
-	// generated fresh per connection in handleClientHello. --
-	priv, pub [32]byte
-
-	// -- mTLS (client certificate) configuration: mandatory, see
-	// SetClientVerify and this file's own header comment. --
-	clientVerifyNow   int64
-	clientFindRoot    RootFinderT
-	clientFindRootSet bool
-
-	// -- the client's certificate chain, once requested -- mirrors
-	// ClientConnT's own chain/leaf/thCerts fields exactly. --
-	certBodyArr        [maxCert]byte
-	certBody           bufferT
-	clientChain        [][]byte // views into certBodyArr
-	clientLeaf         *x509.CertificateT
-	haveClientLeaf     bool
-	clientCertVerified bool // CertificateVerify's signature checked out
-	thClientCerts      [32]byte
-	haveThClientCerts  bool
 }
 
 // NewServer creates a server connection presenting certDER (leaf
@@ -77,14 +49,11 @@ type ServerConnT struct {
 // certificate to authenticate yet -- the identity to present is
 // supplied here instead.
 func NewServer(certDER [][]byte, seed [32]byte) *ServerConnT {
-	s := &ServerConnT{
-		certDER: certDER,
-		seed:    seed,
-		state:   serverStateWaitCH,
-	}
-	s.recBody = newFixedBuf(s.recBodyArr[:])
-	s.hsBody = newFixedBuf(s.hsBodyArr[:])
-	s.certBody = newFixedBuf(s.certBodyArr[:])
+	s := &ServerConnT{state: serverStateWaitCH}
+	s.init()
+	s.ownCertDER = certDER
+	s.ownCertSeed = seed
+	s.haveOwnCert = true
 	s.transcript = *sha256.New()
 	return s
 }
@@ -94,19 +63,19 @@ func NewServer(certDER [][]byte, seed [32]byte) *ServerConnT {
 // mutual TLS is mandatory, not optional; see this file's own header
 // comment. now is Unix seconds; see VerifyClientChain.
 func (s *ServerConnT) SetClientVerify(now int64, findRoot RootFinderT) {
-	s.clientVerifyNow = now
-	s.clientFindRoot = findRoot
-	s.clientFindRootSet = findRoot != nil
+	s.peerVerifyNow = now
+	s.peerFindRoot = findRoot
+	s.peerFindRootSet = findRoot != nil
 }
 
 // ProcessIncoming processes ciphertext (or, before the handshake
 // completes, plaintext) read from the transport, returning bytes to
 // write back, any decrypted application data, and an error if the
 // connection failed. The shared reassembly loop lives in
-// connCoreT.feed; hsBufferFor and processHandshakeMsg are this side's
-// own answers to the two things it needs from a ServerConnT.
+// connCoreT.feed; processHandshakeMsg is this side's own answer to
+// the one thing it needs from a ServerConnT.
 func (s *ServerConnT) ProcessIncoming(incoming []byte) ([]byte, []byte, error) {
-	return s.feed(incoming, s.hsBufferFor, s.processHandshakeMsg)
+	return s.feed(incoming, s.processHandshakeMsg)
 }
 
 // Progress reports handshake progress, for diagnosing a flight that
@@ -129,16 +98,4 @@ func (s *ServerConnT) fail(why string) {
 func (s *ServerConnT) markClosed() {
 	s.state = serverStateClosed
 	s.connCoreT.markClosed()
-}
-
-// hsBufferFor routes a Certificate message into its own larger
-// buffer -- mirrors ClientConnT.hsBufferFor exactly, for the same
-// reason: a certificate chain routinely exceeds the size worth
-// giving every other message, and this side always receives one too,
-// since mTLS is mandatory.
-func (s *ServerConnT) hsBufferFor(hsType byte) bufferT {
-	if hsType == hsCertificate {
-		return s.certBody
-	}
-	return s.hsBody
 }

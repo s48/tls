@@ -316,29 +316,29 @@ func (c *ClientConnT) handleCertificate(body []byte) {
 		c.fail("tls13: " + err.Error())
 		return
 	}
-	c.chain = chain
+	c.peerChain = chain
 
-	if len(c.chain) == 0 {
+	if len(c.peerChain) == 0 {
 		c.fail("tls13: server sent an empty chain")
 		return
 	}
 
 	// The leaf is parsed here because CertificateVerify -- the very
 	// next message -- needs its public key.
-	leaf, err := x509.Parse(c.chain[0])
+	leaf, err := x509.Parse(c.peerChain[0])
 	if err != nil {
 		c.fail("tls13: unparseable server certificate: " + err.Error())
 		return
 	}
-	c.leaf = leaf
-	c.haveLeaf = true
+	c.peerLeaf = leaf
+	c.havePeerLeaf = true
 
 	// The transcript through Certificate is what CertificateVerify
 	// signs. Snapshot it now: by the time that message has been
 	// reassembled it is itself in the running hash.
 	snapshot := c.transcript
-	copy(c.thCerts[:], snapshot.Sum(nil))
-	c.haveThCerts = true
+	copy(c.thPeerCerts[:], snapshot.Sum(nil))
+	c.haveThPeerCerts = true
 
 	// The chain is NOT verified here. It is verified after our
 	// Finished has been sent -- see handleServerFinished. See
@@ -459,15 +459,17 @@ func verifyCertificateVerify(leaf *x509.CertificateT, preamble []byte, body []by
 // means nothing: a chain is public, so anyone can replay one. Ported
 // from handle_certificate_verify.
 func (c *ClientConnT) handleCertificateVerify(body []byte) {
-	if !c.haveLeaf || !c.haveThCerts {
+	if !c.havePeerLeaf || !c.haveThPeerCerts {
 		c.fail("tls13: CertificateVerify before Certificate")
 		return
 	}
-	preamble := certificateVerifyPreamble(c.thCerts, certVerifyContextServer)
-	err := verifyCertificateVerify(c.leaf, preamble, body)
+	preamble := certificateVerifyPreamble(c.thPeerCerts, certVerifyContextServer)
+	err := verifyCertificateVerify(c.peerLeaf, preamble, body)
 	if err != nil {
 		c.fail("tls13: " + err.Error())
+		return
 	}
+	c.peerCertVerified = true
 }
 
 // handleServerFinished verifies the server's Finished, derives
@@ -508,7 +510,7 @@ func (c *ClientConnT) handleServerFinished(msg []byte) {
 	// the matching key. Reaching Finished without both means it
 	// skipped a message, and continuing would authenticate nothing.
 	// The CHAIN is checked below, after our Finished goes out.
-	if !c.haveLeaf {
+	if !c.havePeerLeaf || !c.peerCertVerified {
 		c.fail("tls13: server never sent a certificate")
 		return
 	}
@@ -543,7 +545,7 @@ func (c *ClientConnT) handleServerFinished(msg []byte) {
 		return
 	}
 
-	certMsg, err := buildCertificateMsg(c.clientCertDER)
+	certMsg, err := buildCertificateMsg(c.ownCertDER)
 	if err != nil {
 		c.fail("tls13: " + err.Error())
 		return
@@ -558,7 +560,7 @@ func (c *ClientConnT) handleServerFinished(msg []byte) {
 	copy(thClientCerts[:], snapshotCerts.Sum(nil))
 
 	preamble := certificateVerifyPreamble(thClientCerts, certVerifyContextClient)
-	sig := ed25519.Sign(c.clientCertSeed, preamble)
+	sig := ed25519.Sign(c.ownCertSeed, preamble)
 	c.sendHandshake(hsCertificateVerify, buildCertificateVerifyMsg(sig))
 	if c.Failed() {
 		return
@@ -581,7 +583,7 @@ func (c *ClientConnT) handleServerFinished(msg []byte) {
 
 	// NOW the chain, with our Finished already on the wire so the
 	// server is not waiting on us while this runs.
-	err = VerifyChain(c.chain, c.host, c.verifyNow, c.findRoot)
+	err = VerifyChain(c.peerChain, c.host, c.peerVerifyNow, c.peerFindRoot)
 	if err != nil {
 		c.fail(err.Error())
 		return

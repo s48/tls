@@ -49,7 +49,6 @@ import (
 
 	"tls13/crypto/curve25519"
 	"tls13/crypto/sha256"
-	"tls13/internal/x509"
 )
 
 type connStateT uint8
@@ -72,7 +71,7 @@ const (
 // record and certificate reassembly buffers dominate -- and, like
 // tls_ctx_t, is meant to be used one connection at a time via New,
 // not shared. Everything it shares with ServerConnT (the record layer,
-// handshake reassembly, Write/Close/Progress) lives in the embedded
+// handshake reassembly, Send/Close/Progress) lives in the embedded
 // connCoreT; see connCoreT.go.
 type ClientConnT struct {
 	connCoreT
@@ -81,43 +80,21 @@ type ClientConnT struct {
 
 	state connStateT
 
-	// -- authentication configuration --
-	verifyNow int64
-	findRoot  RootFinderT
-
 	// -- key exchange --
-	priv, pub               [32]byte
 	clientRandom, sessionID [32]byte
 
-	// -- certificate chain --
-	findRootSet   bool
-	certBodyArr   [maxCert]byte
-	certBody      bufferT
-	chain         [][]byte // views into certBodyArr
-	leaf          *x509.CertificateT
-	haveLeaf      bool
+	// certRequested tracks whether the server's CertificateRequest
+	// arrived -- handleServerFinished fails if it never did, mTLS
+	// being mandatory. No ServerConnT equivalent: it always sends
+	// one unconditionally, nothing to track.
 	certRequested bool
-
-	// thCerts is the transcript hash through Certificate, which is
-	// what the CertificateVerify signature covers.
-	thCerts     [32]byte
-	haveThCerts bool
-
-	// -- our own identity, for mTLS -- see SetClientCert. Mandatory:
-	// the server always sends a CertificateRequest, and Start refuses
-	// unless this has been configured.
-	clientCertDER  [][]byte
-	clientCertSeed [32]byte
-	hasClientCert  bool
 }
 
 // New creates a connection for host (used for SNI, and compared
 // against the server's certificate during verification).
 func New(host string) *ClientConnT {
 	c := &ClientConnT{host: host, state: stateInit}
-	c.recBody = newFixedBuf(c.recBodyArr[:])
-	c.hsBody = newFixedBuf(c.hsBodyArr[:])
-	c.certBody = newFixedBuf(c.certBodyArr[:])
+	c.init()
 	return c
 }
 
@@ -126,9 +103,9 @@ func New(host string) *ClientConnT {
 // a hard failure rather than license to skip date checks. Must be
 // called before Start.
 func (c *ClientConnT) SetVerify(now int64, findRoot RootFinderT) {
-	c.verifyNow = now
-	c.findRoot = findRoot
-	c.findRootSet = findRoot != nil
+	c.peerVerifyNow = now
+	c.peerFindRoot = findRoot
+	c.peerFindRootSet = findRoot != nil
 }
 
 // SetClientCert configures the certificate ClientConnT presents in
@@ -137,19 +114,19 @@ func (c *ClientConnT) SetVerify(now int64, findRoot RootFinderT) {
 // private key. Unrelated to SetVerify, which authenticates the
 // SERVER, not us; both must be called before Start.
 func (c *ClientConnT) SetClientCert(certDER [][]byte, seed [32]byte) {
-	c.clientCertDER = certDER
-	c.clientCertSeed = seed
-	c.hasClientCert = true
+	c.ownCertDER = certDER
+	c.ownCertSeed = seed
+	c.haveOwnCert = true
 }
 
 // Start builds the ClientHello and returns the bytes to write to the
 // transport. It refuses (returning an error and no bytes) unless both
 // SetVerify and SetClientCert were called first.
 func (c *ClientConnT) Start() ([]byte, error) {
-	if !c.findRootSet {
+	if !c.peerFindRootSet {
 		return nil, errors.New("tls13: SetVerify must be configured")
 	}
-	if !c.hasClientCert {
+	if !c.haveOwnCert {
 		return nil, errors.New("tls13: SetClientCert must be configured")
 	}
 
@@ -198,10 +175,10 @@ func (c *ClientConnT) Start() ([]byte, error) {
 // completes, plaintext) read from the transport, returning bytes to
 // write back, any decrypted application data, and an error if the
 // connection failed. The shared reassembly loop lives in
-// connCoreT.feed; hsBufferFor and processHandshakeMsg are this side's
-// own answers to the two things it needs from a ClientConnT.
+// connCoreT.feed; processHandshakeMsg is this side's own answer to
+// the one thing it needs from a ClientConnT.
 func (c *ClientConnT) ProcessIncoming(incoming []byte) ([]byte, []byte, error) {
-	return c.feed(incoming, c.hsBufferFor, c.processHandshakeMsg)
+	return c.feed(incoming, c.processHandshakeMsg)
 }
 
 // Progress reports handshake progress, for diagnosing a flight that
@@ -225,14 +202,4 @@ func (c *ClientConnT) fail(why string) {
 func (c *ClientConnT) markClosed() {
 	c.state = stateClosed
 	c.connCoreT.markClosed()
-}
-
-// hsBufferFor routes a Certificate message into its own larger
-// buffer -- it is the one message routinely larger than the rest --
-// and everything else into the general handshake-message buffer.
-func (c *ClientConnT) hsBufferFor(hsType byte) bufferT {
-	if hsType == hsCertificate {
-		return c.certBody
-	}
-	return c.hsBody
 }

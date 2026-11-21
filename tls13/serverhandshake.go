@@ -99,7 +99,7 @@ func (s *ServerConnT) handleClientHello(body []byte) {
 	// ServerConnT. Checked before anything else, the same way
 	// ClientConnT.Start refuses before sending anything if SetVerify
 	// was never called.
-	if !s.clientFindRootSet {
+	if !s.peerFindRootSet {
 		s.fail("tls13: SetClientVerify must be configured")
 		return
 	}
@@ -297,7 +297,7 @@ func (s *ServerConnT) handleClientHello(body []byte) {
 	}
 
 	// -- Certificate: one leaf, zero-length request context --
-	certMsg, err := buildCertificateMsg(s.certDER)
+	certMsg, err := buildCertificateMsg(s.ownCertDER)
 	if err != nil {
 		s.fail("tls13: " + err.Error())
 		return
@@ -316,7 +316,7 @@ func (s *ServerConnT) handleClientHello(body []byte) {
 	// -- CertificateVerify: sign the same preamble the client already
 	// verifies, with the one key type this server supports --
 	preamble := certificateVerifyPreamble(thCerts, certVerifyContextServer)
-	sig := ed25519.Sign(s.seed, preamble)
+	sig := ed25519.Sign(s.ownCertSeed, preamble)
 	s.sendHandshake(hsCertificateVerify, buildCertificateVerifyMsg(sig))
 	if s.Failed() {
 		return
@@ -379,11 +379,11 @@ func (s *ServerConnT) handleClientFinished(msg []byte) {
 	// compliant way to decline) and a Certificate with no matching
 	// CertificateVerify both land here the same way -- one check for
 	// both.
-	if !s.haveClientLeaf || !s.clientCertVerified {
+	if !s.havePeerLeaf || !s.peerCertVerified {
 		s.fail("tls13: client did not present a certificate")
 		return
 	}
-	err := VerifyClientChain(s.clientChain, s.clientVerifyNow, s.clientFindRoot)
+	err := VerifyClientChain(s.peerChain, s.peerVerifyNow, s.peerFindRoot)
 	if err != nil {
 		s.fail(err.Error())
 		return
@@ -406,30 +406,30 @@ func (s *ServerConnT) handleClientCertificate(body []byte) {
 		s.fail("tls13: " + err.Error())
 		return
 	}
-	s.clientChain = chain
+	s.peerChain = chain
 
-	if len(s.clientChain) == 0 {
+	if len(s.peerChain) == 0 {
 		// A compliant decline (see this function's header comment) --
-		// not a parse error. s.haveClientLeaf stays false.
+		// not a parse error. s.havePeerLeaf stays false.
 		return
 	}
 
 	// The leaf is parsed here because CertificateVerify -- the very
 	// next message -- needs its public key.
-	leaf, err := x509.Parse(s.clientChain[0])
+	leaf, err := x509.Parse(s.peerChain[0])
 	if err != nil {
 		s.fail("tls13: unparseable client certificate: " + err.Error())
 		return
 	}
-	s.clientLeaf = leaf
-	s.haveClientLeaf = true
+	s.peerLeaf = leaf
+	s.havePeerLeaf = true
 
 	// The transcript through Certificate is what CertificateVerify
 	// signs. Snapshot it now: by the time that message has been
 	// reassembled it is itself in the running hash.
 	snapshot := s.transcript
-	copy(s.thClientCerts[:], snapshot.Sum(nil))
-	s.haveThClientCerts = true
+	copy(s.thPeerCerts[:], snapshot.Sum(nil))
+	s.haveThPeerCerts = true
 }
 
 // handleClientCertificateVerify is the proof that the client holds
@@ -437,17 +437,17 @@ func (s *ServerConnT) handleClientCertificate(body []byte) {
 // ClientConnT.handleCertificateVerify with the client's context
 // string.
 func (s *ServerConnT) handleClientCertificateVerify(body []byte) {
-	if !s.haveClientLeaf || !s.haveThClientCerts {
+	if !s.havePeerLeaf || !s.haveThPeerCerts {
 		s.fail("tls13: CertificateVerify before Certificate")
 		return
 	}
-	preamble := certificateVerifyPreamble(s.thClientCerts, certVerifyContextClient)
-	err := verifyCertificateVerify(s.clientLeaf, preamble, body)
+	preamble := certificateVerifyPreamble(s.thPeerCerts, certVerifyContextClient)
+	err := verifyCertificateVerify(s.peerLeaf, preamble, body)
 	if err != nil {
 		s.fail("tls13: " + err.Error())
 		return
 	}
-	s.clientCertVerified = true
+	s.peerCertVerified = true
 }
 
 // buildServerHello writes the ServerHello body. Mirrors

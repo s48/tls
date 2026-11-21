@@ -21,14 +21,17 @@
 //
 // connCoreT is embedded in both ClientConnT and ServerConnT, not the
 // other way around, and it never holds a reference back to whichever
-// one embeds it. The two bits of genuinely role-specific behavior the
-// shared reassembly loop still needs -- which buffer an incoming
-// handshake message of a given type reassembles into, and what to do
-// with one once it is complete -- are passed in as plain function
-// values on each call to feed, by ClientConnT.Feed/ServerConnT.Feed,
-// rather than stored on connCoreT itself. That keeps the dependency
-// pointing one way only: ClientConnT/ServerConnT use connCoreT, connCoreT
-// never calls back into them.
+// one embeds it. The one genuinely role-specific thing the shared
+// reassembly loop still needs -- what to do with a handshake message
+// once it is complete -- is passed in as a plain function value on
+// each call to feed, by ClientConnT.ProcessIncoming/
+// ServerConnT.ProcessIncoming, rather than stored on connCoreT
+// itself. That keeps the dependency pointing one way only:
+// ClientConnT/ServerConnT use connCoreT, connCoreT never calls back
+// into them. (Which buffer a message reassembles into used to be a
+// second such function value, back when each side kept its own
+// separate Certificate buffer; now that certBody lives here too,
+// hsBufferFor is just a connCoreT method.)
 package tls13
 
 import (
@@ -36,18 +39,16 @@ import (
 	"fmt"
 
 	"tls13/crypto/sha256"
+	"tls13/internal/x509"
 )
 
-// hsBufferFor picks which buffer an incoming handshake message of
-// hsType reassembles into. Only ClientConnT's answer varies (a
-// Certificate message goes into its own larger buffer, since a real
-// chain routinely exceeds the size worth giving every other message);
-// ServerConnT always answers its one handshake buffer, since it never
-// receives a certificate chain.
-type hsBufferFuncT func(hsType byte) bufferT
-
 // dispatchHSFuncT handles one fully- (or, for an oversized skipped
-// message, never-) reassembled handshake message.
+// message, never-) reassembled handshake message. Genuinely
+// role-specific (client and server dispatch completely different
+// message sets), so -- unlike hsBufferFor, now a plain connCoreT
+// method -- this still has to be passed in on each call to feed; see
+// ClientConnT.ProcessIncoming/ServerConnT.ProcessIncoming, the only
+// callers.
 type dispatchHSFuncT func(hsType byte, body []byte, complete bool)
 
 // TlsStatusT is a connection's coarse lifecycle state: still
@@ -96,14 +97,61 @@ type connCoreT struct {
 
 	status TlsStatusT // see TlsStatusT's own comment just above
 
-	// peerAuthOk reports whether the peer has been authenticated -- a
-	// verified certificate chain or pin for a ClientConnT, a verified
-	// Finished (today; a verified client certificate too, once mTLS
-	// exists) for a ServerConnT. Write and inbound application-data
-	// delivery both gate on Established() AND this, as two explicit
-	// conditions, never collapsed into one, so that deferring
-	// authentication can never quietly become skipping it.
+	// peerAuthOk reports whether the peer's certificate chain has
+	// verified -- mTLS being mandatory, this gates both sides the
+	// same way. Write and inbound application-data delivery both gate
+	// on Established() AND this, as two explicit conditions, never
+	// collapsed into one, so that deferring authentication can never
+	// quietly become skipping it.
 	peerAuthOk bool
+
+	// -- key exchange: this side's own ephemeral X25519 keypair.
+	// ClientConnT generates it in Start; ServerConnT generates it in
+	// handleClientHello, fresh per connection either way. --
+	priv, pub [32]byte
+
+	// -- our own identity, to present to the peer during the
+	// handshake's Certificate/CertificateVerify exchange. ServerConnT's
+	// is fixed at construction (NewServer's certDER/seed); ClientConnT's
+	// is configured via SetClientCert and is mandatory before Start --
+	// haveOwnCert is what Start checks for that, and is simply always
+	// true on a ServerConnT, which has no equivalent check to make. --
+	ownCertDER  [][]byte
+	ownCertSeed [32]byte
+	haveOwnCert bool
+
+	// -- verifying the PEER's certificate chain: ClientConnT's
+	// SetVerify and ServerConnT's SetClientVerify both configure these
+	// same fields, one authenticating the server, the other the
+	// client. --
+	peerVerifyNow   int64
+	peerFindRoot    RootFinderT
+	peerFindRootSet bool
+
+	// -- the peer's certificate chain, once its Certificate message
+	// has parsed -- certBody/certBodyArr are where the bytes
+	// physically live (routinely larger than any other handshake
+	// message, hence their own buffer); peerChain is views into
+	// certBodyArr, peerLeaf its parsed first entry. thPeerCerts is
+	// the transcript hash through that Certificate message, which is
+	// what the peer's CertificateVerify signature covers. --
+	certBodyArr     [maxCert]byte
+	certBody        bufferT
+	peerChain       [][]byte
+	peerLeaf        *x509.CertificateT
+	havePeerLeaf    bool
+	thPeerCerts     [32]byte
+	haveThPeerCerts bool
+
+	// peerCertVerified reports whether the peer's CertificateVerify
+	// signature checked out -- set by handleCertificateVerify
+	// (ClientConnT) / handleClientCertificateVerify (ServerConnT).
+	// Reaching Finished with havePeerLeaf true but this still false
+	// means a Certificate arrived with no matching CertificateVerify
+	// -- a skipped message, not a benign absence -- and the Finished
+	// handler on both sides must fail rather than treat the chain as
+	// proven.
+	peerCertVerified bool
 
 	// -- transcript --
 	//
@@ -148,7 +196,20 @@ type connCoreT struct {
 	hsNeed      int
 	hsAccum     int
 	hsSkipping  bool
-	hsDst       bufferT // hsBody, or (ClientConnT only) certBody
+	hsDst       bufferT // hsBody, or (for a Certificate message) certBody
+}
+
+// hsBufferFor picks which buffer an incoming handshake message of
+// hsType reassembles into: a Certificate message -- mTLS being
+// mandatory, both sides always receive one -- into its own larger
+// buffer, since a real chain routinely exceeds the size worth giving
+// every other message, and everything else into the general
+// handshake-message buffer.
+func (core *connCoreT) hsBufferFor(hsType byte) bufferT {
+	if hsType == hsCertificate {
+		return core.certBody
+	}
+	return core.hsBody
 }
 
 func (core *connCoreT) Failed() bool      { return core.status == StatusFailed }
@@ -173,6 +234,15 @@ func (core *connCoreT) fail(why string) {
 
 func (core *connCoreT) markClosed()      { core.status = StatusClosed }
 func (core *connCoreT) markEstablished() { core.status = StatusEstablished }
+
+// init wires up the three reassembly buffers against their own
+// backing arrays. Called by both New and NewServer, identically --
+// the one piece of their construction that never differed.
+func (core *connCoreT) init() {
+	core.recBody = newFixedBuf(core.recBodyArr[:])
+	core.hsBody = newFixedBuf(core.hsBodyArr[:])
+	core.certBody = newFixedBuf(core.certBodyArr[:])
+}
 
 // drainOut returns and clears the bytes queued for the transport
 // since the last drain.
@@ -300,14 +370,11 @@ func (core *connCoreT) sendHandshake(hsType byte, body []byte) {
 // feed delivers ciphertext (or plaintext, before encryption starts)
 // read from the transport. Ported from tls_feed: a streaming state
 // machine over 5-byte record headers plus bodies, since records may
-// arrive split across many calls. hsBufferFor and dispatchHS supply
-// the role-specific handling a reassembled handshake message needs;
-// see ClientConnT.Feed/ServerConnT.Feed, the only callers.
-func (core *connCoreT) feed(
-	data []byte,
-	hsBufferFor hsBufferFuncT,
-	dispatchHS dispatchHSFuncT,
-) ([]byte, []byte, error) {
+// arrive split across many calls. dispatchHS supplies the one
+// genuinely role-specific thing a reassembled handshake message
+// needs; see ClientConnT.ProcessIncoming/ServerConnT.ProcessIncoming,
+// the only callers.
+func (core *connCoreT) feed(data []byte, dispatchHS dispatchHSFuncT) ([]byte, []byte, error) {
 
 	for 0 < len(data) && !core.Failed() && !core.Closed() {
 
@@ -336,7 +403,7 @@ func (core *connCoreT) feed(
 			// simply nothing to process.
 			if core.recWant == 0 {
 				recType := core.recHeader[0]
-				core.processRecord(recType, nil, hsBufferFor, dispatchHS)
+				core.processRecord(recType, nil, dispatchHS)
 				continue
 			}
 
@@ -361,7 +428,7 @@ func (core *connCoreT) feed(
 			copy(body, core.recBody.Bytes())
 			core.recBody.Reset()
 			core.recWant = 0
-			core.processRecord(recType, body, hsBufferFor, dispatchHS)
+			core.processRecord(recType, body, dispatchHS)
 		}
 	}
 	return core.drainOut(), core.drainApp(), core.Err()
@@ -369,7 +436,7 @@ func (core *connCoreT) feed(
 
 // processRecord handles one fully-reassembled record. Ported from
 // tls.c's process_record.
-func (core *connCoreT) processRecord(recType byte, body []byte, hsBufferFor hsBufferFuncT, dispatchHS dispatchHSFuncT) {
+func (core *connCoreT) processRecord(recType byte, body []byte, dispatchHS dispatchHSFuncT) {
 
 	if core.rxEncrypted && recType == recApplicationData {
 		core.nRecords++
@@ -399,7 +466,7 @@ func (core *connCoreT) processRecord(recType byte, body []byte, hsBufferFor hsBu
 
 	case recHandshake:
 		core.nRecords++
-		core.feedHandshake(body, hsBufferFor, dispatchHS)
+		core.feedHandshake(body, dispatchHS)
 
 	case recApplicationData:
 		// peerAuthOk as well as Established() -- see the comment on
@@ -441,7 +508,7 @@ func (core *connCoreT) processRecord(recType byte, body []byte, hsBufferFor hsBu
 // because a certificate chain is routinely larger than any buffer
 // worth spending here, and it still has to reach the transcript byte
 // for byte. Ported from tls.c's feed_handshake.
-func (core *connCoreT) feedHandshake(p []byte, hsBufferFor hsBufferFuncT, dispatchHS dispatchHSFuncT) {
+func (core *connCoreT) feedHandshake(p []byte, dispatchHS dispatchHSFuncT) {
 	for 0 < len(p) && !core.Failed() {
 
 		if !core.hsInBody {
@@ -470,7 +537,7 @@ func (core *connCoreT) feedHandshake(p []byte, hsBufferFor hsBufferFuncT, dispat
 			core.hsAccum = 0
 			core.hsInBody = true
 
-			core.hsDst = hsBufferFor(core.hsType)
+			core.hsDst = core.hsBufferFor(core.hsType)
 			core.hsDst.Reset()
 			core.hsSkipping = core.hsDst.Cap() < core.hsNeed
 

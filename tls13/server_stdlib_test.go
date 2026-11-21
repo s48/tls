@@ -110,7 +110,10 @@ func TestServerAgainstStdlibClient(t *testing.T) {
 		t.Fatalf("client write: %v", err)
 	}
 
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	// 10s, matching every other deadline in this package: under
+	// go test -race, alongside the rest of the suite, a shorter one
+	// occasionally trips on race-instrumentation overhead alone.
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	buf := make([]byte, 64)
 	n, err := conn.Read(buf)
 	if err != nil {
