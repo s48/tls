@@ -67,6 +67,12 @@ func newSelfSignedServer(t *testing.T) (cfg *tls.Config, leaf *ix509.Certificate
 		CurvePreferences: []tls.CurveID{tls.X25519},
 		MinVersion:       tls.VersionTLS13,
 		MaxVersion:       tls.VersionTLS13,
+		// mTLS is mandatory: ClientConnT always presents a
+		// certificate, so this reference server must ask for one.
+		// RequireAnyClientCert accepts whatever is presented without
+		// its own CA check -- this file has no reason to also stand
+		// up a CA for the client side.
+		ClientAuth: tls.RequireAnyClientCert,
 	}
 
 	parsed, err := ix509.Parse(der)
@@ -179,10 +185,12 @@ func pumpUntil(c *ourtls.ClientConnT, raw net.Conn, received *bytes.Buffer, chun
 	}
 }
 
-// dialClient dials addr and wraps the connection in a tls13.ClientConnT.
-// received is where the caller should look for application data
-// pumpClient/pumpUntil collects via ProcessIncoming.
-func dialClient(t *testing.T, addr, host string) (c *ourtls.ClientConnT, raw net.Conn, received *bytes.Buffer) {
+// dialClient dials addr and wraps the connection in a tls13.ClientConnT,
+// configured with clientCertDER/clientSeed as its own identity -- mTLS
+// is mandatory, so every dialed client needs one. received is where
+// the caller should look for application data pumpClient/pumpUntil
+// collects via ProcessIncoming.
+func dialClient(t *testing.T, addr, host string, clientCertDER [][]byte, clientSeed [32]byte) (c *ourtls.ClientConnT, raw net.Conn, received *bytes.Buffer) {
 	t.Helper()
 	raw, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -192,6 +200,7 @@ func dialClient(t *testing.T, addr, host string) (c *ourtls.ClientConnT, raw net
 
 	received = &bytes.Buffer{}
 	c = ourtls.New(host)
+	c.SetClientCert(clientCertDER, clientSeed)
 	return c, raw, received
 }
 
@@ -201,7 +210,8 @@ func TestHandshakeAndEcho(t *testing.T) {
 	cfg, leaf := newSelfSignedServer(t)
 	addr, wg := listenAndServe(t, cfg)
 
-	c, raw, received := dialClient(t, addr, "localhost")
+	clientCertDER, clientSeed, _ := newSelfSignedIdentity(t)
+	c, raw, received := dialClient(t, addr, "localhost", clientCertDER, clientSeed)
 	c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
 
 	out, err := c.Start()
@@ -247,7 +257,8 @@ func TestHandshakeSmallChunks(t *testing.T) {
 			cfg, leaf := newSelfSignedServer(t)
 			addr, wg := listenAndServe(t, cfg)
 
-			c, raw, _ := dialClient(t, addr, "localhost")
+			clientCertDER, clientSeed, _ := newSelfSignedIdentity(t)
+			c, raw, _ := dialClient(t, addr, "localhost", clientCertDER, clientSeed)
 			c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
 
 			out, err := c.Start()
@@ -291,7 +302,8 @@ func TestUntrustedRootBlocksApplicationData(t *testing.T) {
 	cfg, _ := newSelfSignedServer(t)
 	addr, wg := listenAndServe(t, cfg)
 
-	c, raw, _ := dialClient(t, addr, "localhost")
+	clientCertDER, clientSeed, _ := newSelfSignedIdentity(t)
+	c, raw, _ := dialClient(t, addr, "localhost", clientCertDER, clientSeed)
 	c.SetVerify(time.Now().Unix(), noRootFinder)
 
 	out, err := c.Start()
@@ -314,9 +326,10 @@ func TestUntrustedRootBlocksApplicationData(t *testing.T) {
 	wg.Wait()
 }
 
-// TestStartRefusesWithoutAuthConfigured checks Start's guard:
-// SetVerify must be called before Start, or it refuses before
-// sending anything.
+// TestStartRefusesWithoutAuthConfigured checks Start's guard: both
+// SetVerify and SetClientCert must be called before Start -- mutual
+// authentication is mandatory in both directions -- or it refuses
+// before sending anything.
 func TestStartRefusesWithoutAuthConfigured(t *testing.T) {
 	c := ourtls.New("localhost")
 
@@ -326,5 +339,15 @@ func TestStartRefusesWithoutAuthConfigured(t *testing.T) {
 	}
 	if 0 < len(out) {
 		t.Fatalf("Start returned %d bytes despite refusing", len(out))
+	}
+
+	c2 := ourtls.New("localhost")
+	c2.SetVerify(time.Now().Unix(), noRootFinder)
+	out2, err2 := c2.Start()
+	if err2 == nil {
+		t.Fatalf("expected Start to refuse without SetClientCert configured")
+	}
+	if 0 < len(out2) {
+		t.Fatalf("Start returned %d bytes despite refusing", len(out2))
 	}
 }

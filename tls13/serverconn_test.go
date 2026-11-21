@@ -38,17 +38,15 @@ func newSelfSignedIdentity(t *testing.T) (certDER [][]byte, seed [32]byte, leaf 
 // serveEchoOnce runs one ServerConnT to completion over raw, reading
 // in chunkSize-sized pieces (0 means a generous default): handshake,
 // then read one application-data message and echo it back prefixed
-// with "echo:". configure, if not nil, is called on the ServerConnT
-// right after construction -- e.g. to set up mTLS via SetClientVerify
-// before the handshake begins. Returns the server's Err() if it
-// failed (including an mTLS failure), nil otherwise.
-func serveEchoOnce(t *testing.T, raw net.Conn, certDER [][]byte, seed [32]byte, chunkSize int, configure func(*ourtls.ServerConnT)) error {
+// with "echo:". mTLS is mandatory, so clientFindRoot (SetClientVerify's
+// own second argument) is required, not optional. Returns the
+// server's Err() if it failed (including an mTLS failure), nil
+// otherwise.
+func serveEchoOnce(t *testing.T, raw net.Conn, certDER [][]byte, seed [32]byte, chunkSize int, clientFindRoot ourtls.RootFinderT) error {
 	t.Helper()
 
 	s := ourtls.NewServer(certDER, seed)
-	if configure != nil {
-		configure(s)
-	}
+	s.SetClientVerify(time.Now().Unix(), clientFindRoot)
 
 	received := &bytes.Buffer{}
 	size := chunkSize
@@ -100,7 +98,7 @@ func serveEchoOnce(t *testing.T, raw net.Conn, certDER [][]byte, seed [32]byte, 
 // Returns the address, a WaitGroup the caller should Wait on, and a
 // channel that receives the server's final error (nil on success)
 // once it's done.
-func listenAndServeOurServer(t *testing.T, certDER [][]byte, seed [32]byte, chunkSize int, configure func(*ourtls.ServerConnT)) (addr string, wg *sync.WaitGroup, serverErr <-chan error) {
+func listenAndServeOurServer(t *testing.T, certDER [][]byte, seed [32]byte, chunkSize int, clientFindRoot ourtls.RootFinderT) (addr string, wg *sync.WaitGroup, serverErr <-chan error) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -119,7 +117,7 @@ func listenAndServeOurServer(t *testing.T, certDER [][]byte, seed [32]byte, chun
 			return
 		}
 		defer raw.Close()
-		errCh <- serveEchoOnce(t, raw, certDER, seed, chunkSize, configure)
+		errCh <- serveEchoOnce(t, raw, certDER, seed, chunkSize, clientFindRoot)
 	}()
 
 	return ln.Addr().String(), wg, errCh
@@ -129,9 +127,10 @@ func listenAndServeOurServer(t *testing.T, certDER [][]byte, seed [32]byte, chun
 // repo's own client and its new server, then a Write/echo round trip.
 func TestServerHandshakeAndEcho(t *testing.T) {
 	certDER, seed, leaf := newSelfSignedIdentity(t)
-	addr, wg, _ := listenAndServeOurServer(t, certDER, seed, 0, nil)
+	clientCertDER, clientSeed, clientLeaf := newSelfSignedIdentity(t)
+	addr, wg, _ := listenAndServeOurServer(t, certDER, seed, 0, trustingRootFinder(clientLeaf))
 
-	c, raw, received := dialClient(t, addr, "localhost")
+	c, raw, received := dialClient(t, addr, "localhost", clientCertDER, clientSeed)
 	c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
 
 	out, err := c.Start()
@@ -177,9 +176,10 @@ func TestServerHandshakeSmallChunks(t *testing.T) {
 		chunk := chunk
 		t.Run(stringChunk(chunk), func(t *testing.T) {
 			certDER, seed, leaf := newSelfSignedIdentity(t)
-			addr, wg, _ := listenAndServeOurServer(t, certDER, seed, chunk, nil)
+			clientCertDER, clientSeed, clientLeaf := newSelfSignedIdentity(t)
+			addr, wg, _ := listenAndServeOurServer(t, certDER, seed, chunk, trustingRootFinder(clientLeaf))
 
-			c, raw, _ := dialClient(t, addr, "localhost")
+			c, raw, _ := dialClient(t, addr, "localhost", clientCertDER, clientSeed)
 			c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
 
 			out, err := c.Start()
@@ -259,6 +259,7 @@ func TestServerRejectsMalformedClientHello(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			certDER, seed, _ := newSelfSignedIdentity(t)
 			s := ourtls.NewServer(certDER, seed)
+			s.SetClientVerify(time.Now().Unix(), noRootFinder)
 
 			raw := buildRawClientHello(c.suite, c.includeSupportedVersions, c.includeX25519KeyShare)
 			s.ProcessIncoming(raw) // must not panic
@@ -283,9 +284,10 @@ func TestServerRejectsMalformedClientHello(t *testing.T) {
 // the server side is racy in a way that watching the wire is not.
 func TestServerAnswersCloseNotifyBeforeClosing(t *testing.T) {
 	certDER, seed, leaf := newSelfSignedIdentity(t)
-	addr, wg, _ := listenAndServeOurServer(t, certDER, seed, 0, nil)
+	clientCertDER, clientSeed, clientLeaf := newSelfSignedIdentity(t)
+	addr, wg, _ := listenAndServeOurServer(t, certDER, seed, 0, trustingRootFinder(clientLeaf))
 
-	c, raw, _ := dialClient(t, addr, "localhost")
+	c, raw, _ := dialClient(t, addr, "localhost", clientCertDER, clientSeed)
 	c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
 	out, err := c.Start()
 	if err != nil {
@@ -313,113 +315,24 @@ func TestServerAnswersCloseNotifyBeforeClosing(t *testing.T) {
 	wg.Wait()
 }
 
-// TestMTLSWithClientVerify runs a full mTLS handshake: the server
-// requires a client certificate via SetClientVerify (a CA-chain
-// check -- trustingRootFinder, from conn_test.go, treats the client's
-// own self-signed identity as its trusted root, the same technique
-// TestHandshakeAndEcho already uses for the server's identity), the
-// client presents one via SetClientCert, and a Write/echo round trip
-// confirms the connection is actually usable afterward.
-func TestMTLSWithClientVerify(t *testing.T) {
-	certDER, seed, leaf := newSelfSignedIdentity(t)
-	clientCertDER, clientSeed, clientLeaf := newSelfSignedIdentity(t)
-
-	addr, wg, _ := listenAndServeOurServer(t, certDER, seed, 0, func(s *ourtls.ServerConnT) {
-		s.SetClientVerify(time.Now().Unix(), trustingRootFinder(clientLeaf))
-	})
-
-	c, raw, received := dialClient(t, addr, "localhost")
-	c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
-	c.SetClientCert(clientCertDER, clientSeed)
-
-	out, err := c.Start()
-	if err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	raw.Write(out)
-
-	pumpClient(c, raw, received, 0)
-	if c.Failed() {
-		t.Fatalf("handshake failed: %v", c.Err())
-	}
-	if !c.Established() {
-		t.Fatalf("handshake did not establish")
-	}
-
-	out, err = c.Send([]byte("ping"))
-	if err != nil {
-		t.Fatalf("Send: %v", err)
-	}
-	raw.Write(out)
-
-	pumpUntil(c, raw, received, 0, func() bool { return 0 < received.Len() || c.Failed() })
-	if c.Failed() {
-		t.Fatalf("failed waiting for echo: %v", c.Err())
-	}
-	got := received.String()
-	if got != "echo:ping" {
-		t.Fatalf("got %q, want %q", got, "echo:ping")
-	}
-
-	wg.Wait()
-}
-
-// TestMTLSRequiredButClientDeclines configures the server to require
-// a client certificate but never calls SetClientCert on the client,
-// which answers CertificateRequest the way it always has: an empty
-// Certificate. The SERVER must fail (checked on s's side, via the
-// error channel listenAndServeOurServer returns) -- the client's own
-// Established()/Failed() say nothing about this, by the existing,
-// pre-mTLS design of this handshake: a side's own post-Finished
-// checks (the CA chain, on the client's side verifying the SERVER;
-// equally here, the server verifying the CLIENT) run after that
-// side's Finished is already on the wire, so a failure there is
-// local, exactly as it already was for the client's own SetVerify
-// failing after the server considers itself done (see
-// handleServerFinished's header comment).
-func TestMTLSRequiredButClientDeclines(t *testing.T) {
-	certDER, seed, leaf := newSelfSignedIdentity(t)
-
-	addr, wg, serverErr := listenAndServeOurServer(t, certDER, seed, 0, func(s *ourtls.ServerConnT) {
-		s.SetClientVerify(time.Now().Unix(), noRootFinder)
-	})
-
-	c, raw, _ := dialClient(t, addr, "localhost")
-	c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
-	// No SetClientCert: the client answers CertificateRequest with an
-	// empty Certificate, the compliant way to decline.
-
-	out, err := c.Start()
-	if err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	raw.Write(out)
-	pumpClient(c, raw, nil, 0)
-
-	wg.Wait()
-	err = <-serverErr
-	if err == nil {
-		t.Fatalf("expected the server to fail when mTLS is required but the client presented no certificate")
-	}
-}
-
 // TestMTLSClientCertNotTrusted configures the server to recognize no
 // root at all, so the client's self-signed identity -- though
 // presented and signed correctly -- never anchors to anything the
-// server trusts. The server must fail (see
-// TestMTLSRequiredButClientDeclines's comment for why this is
-// checked on the server's side).
+// server trusts. The server must fail (checked on s's side, via the
+// error channel listenAndServeOurServer returns) -- the client's own
+// Established()/Failed() say nothing about this: a side's own
+// post-Finished checks (the CA chain, on the client's side verifying
+// the SERVER; equally here, the server verifying the CLIENT) run
+// after that side's Finished is already on the wire, so a failure
+// there is local to whichever side detects it.
 func TestMTLSClientCertNotTrusted(t *testing.T) {
 	certDER, seed, leaf := newSelfSignedIdentity(t)
 	clientCertDER, clientSeed, _ := newSelfSignedIdentity(t)
 
-	addr, wg, serverErr := listenAndServeOurServer(t, certDER, seed, 0, func(s *ourtls.ServerConnT) {
-		s.SetClientVerify(time.Now().Unix(), noRootFinder)
-	})
+	addr, wg, serverErr := listenAndServeOurServer(t, certDER, seed, 0, noRootFinder)
 
-	c, raw, _ := dialClient(t, addr, "localhost")
+	c, raw, _ := dialClient(t, addr, "localhost", clientCertDER, clientSeed)
 	c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
-	c.SetClientCert(clientCertDER, clientSeed)
 
 	out, err := c.Start()
 	if err != nil {
@@ -432,5 +345,55 @@ func TestMTLSClientCertNotTrusted(t *testing.T) {
 	err = <-serverErr
 	if err == nil {
 		t.Fatalf("expected the server to fail when the client's certificate does not chain to a trusted root")
+	}
+}
+
+// TestServerFailsWithoutClientVerifyConfigured confirms the server
+// refuses a real ClientHello outright if SetClientVerify was never
+// called -- mTLS is mandatory, the same way ClientConnT.Start
+// refuses without SetVerify/SetClientCert (conn_test.go's own
+// TestStartRefusesWithoutAuthConfigured).
+func TestServerFailsWithoutClientVerifyConfigured(t *testing.T) {
+	certDER, seed, leaf := newSelfSignedIdentity(t)
+	clientCertDER, clientSeed, _ := newSelfSignedIdentity(t)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	var serverFailed bool
+	go func() {
+		defer wg.Done()
+		raw, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer raw.Close()
+
+		s := ourtls.NewServer(certDER, seed) // SetClientVerify never called
+		buf := make([]byte, 4096)
+		raw.SetReadDeadline(time.Now().Add(10 * time.Second))
+		n, _ := raw.Read(buf)
+		if 0 < n {
+			s.ProcessIncoming(buf[:n])
+		}
+		serverFailed = s.Failed()
+	}()
+
+	c, raw, _ := dialClient(t, ln.Addr().String(), "localhost", clientCertDER, clientSeed)
+	c.SetVerify(time.Now().Unix(), trustingRootFinder(leaf))
+	out, err := c.Start()
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	raw.Write(out)
+
+	wg.Wait()
+	if !serverFailed {
+		t.Fatalf("expected the server to fail without SetClientVerify configured")
 	}
 }

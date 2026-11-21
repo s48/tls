@@ -62,12 +62,11 @@ func (c *ClientConnT) processHandshakeMsg(hsType byte, body []byte, complete boo
 		c.handleCertificateVerify(body)
 
 	case hsCertificateRequest:
-		// Answered with an empty Certificate -- what a client with
-		// no certificate sends -- but NOT here. RFC 8446 puts the
-		// client's Certificate after the server's Finished, in the
-		// client's flight, encrypted under the client handshake
-		// key, and in the transcript after everything the server
-		// sent; see handleServerFinished.
+		// Answered with our own Certificate (mTLS is mandatory) but
+		// NOT here. RFC 8446 puts the client's Certificate after the
+		// server's Finished, in the client's flight, encrypted under
+		// the client handshake key, and in the transcript after
+		// everything the server sent; see handleServerFinished.
 		if c.state == stateEstablished {
 			c.fail("tls13: unexpected post-handshake CertificateRequest")
 			return
@@ -472,11 +471,13 @@ func (c *ClientConnT) handleCertificateVerify(body []byte) {
 }
 
 // handleServerFinished verifies the server's Finished, derives
-// application secrets, sends the client's flight (an empty
-// Certificate if one was requested, then Finished), switches to
-// application traffic keys, and ONLY THEN verifies the certificate
-// chain -- with the client's Finished already on the wire, so the
-// server is not left waiting on a slow verification. Every
+// application secrets, sends the client's flight (Certificate,
+// CertificateVerify, then Finished -- mTLS being mandatory, the
+// server's CertificateRequest is required to have arrived by now, or
+// this fails outright), switches to application traffic keys, and
+// ONLY THEN verifies the certificate chain -- with the client's
+// Finished already on the wire, so the server is not left waiting on
+// a slow verification. Every
 // step here is in the exact order tls.c's handle_server_finished
 // uses; see tls.c's own comment for why (the chain check used to run
 // before the client's Finished, and some real servers close an idle
@@ -530,50 +531,42 @@ func (c *ClientConnT) handleServerFinished(msg []byte) {
 	c.txSeq = 0
 	c.txEncrypted = true
 
-	// A requested client Certificate (plus, if we have an identity
-	// configured, a CertificateVerify proving we hold its key) comes
-	// first and is part of what our Finished covers -- but not of
-	// the application secrets above, which RFC 8446 section 7.1
-	// takes from the transcript through the SERVER's Finished.
-	var thFin [32]byte
-	switch {
-
-	case c.certRequested && c.hasClientCert:
-		certMsg, err := buildCertificateMsg(c.clientCertDER)
-		if err != nil {
-			c.fail("tls13: " + err.Error())
-			return
-		}
-		c.sendHandshake(hsCertificate, certMsg)
-		if c.Failed() {
-			return
-		}
-
-		snapshotCerts := c.transcript
-		var thClientCerts [32]byte
-		copy(thClientCerts[:], snapshotCerts.Sum(nil))
-
-		preamble := certificateVerifyPreamble(thClientCerts, certVerifyContextClient)
-		sig := ed25519.Sign(c.clientCertSeed, preamble)
-		c.sendHandshake(hsCertificateVerify, buildCertificateVerifyMsg(sig))
-		if c.Failed() {
-			return
-		}
-
-		snapshot3 := c.transcript
-		copy(thFin[:], snapshot3.Sum(nil))
-
-	case c.certRequested:
-		c.sendHandshake(hsCertificate, []byte{0, 0, 0, 0}) // ctx len 0, list len 0
-		if c.Failed() {
-			return
-		}
-		snapshot3 := c.transcript
-		copy(thFin[:], snapshot3.Sum(nil))
-
-	default:
-		thFin = thAfter
+	// The requested client Certificate (plus the CertificateVerify
+	// proving we hold its key) comes first and is part of what our
+	// Finished covers -- but not of the application secrets above,
+	// which RFC 8446 section 7.1 takes from the transcript through
+	// the SERVER's Finished. certRequested being false here means
+	// the server never sent CertificateRequest at all, which mTLS
+	// being mandatory makes a protocol failure, not a quieter path.
+	if !c.certRequested {
+		c.fail("tls13: server did not request a client certificate (mTLS is mandatory)")
+		return
 	}
+
+	certMsg, err := buildCertificateMsg(c.clientCertDER)
+	if err != nil {
+		c.fail("tls13: " + err.Error())
+		return
+	}
+	c.sendHandshake(hsCertificate, certMsg)
+	if c.Failed() {
+		return
+	}
+
+	snapshotCerts := c.transcript
+	var thClientCerts [32]byte
+	copy(thClientCerts[:], snapshotCerts.Sum(nil))
+
+	preamble := certificateVerifyPreamble(thClientCerts, certVerifyContextClient)
+	sig := ed25519.Sign(c.clientCertSeed, preamble)
+	c.sendHandshake(hsCertificateVerify, buildCertificateVerifyMsg(sig))
+	if c.Failed() {
+		return
+	}
+
+	var thFin [32]byte
+	snapshot3 := c.transcript
+	copy(thFin[:], snapshot3.Sum(nil))
 
 	verify := Finished(c.clientHSSecret, thFin)
 	c.sendHandshake(hsFinished, verify[:])
@@ -588,7 +581,7 @@ func (c *ClientConnT) handleServerFinished(msg []byte) {
 
 	// NOW the chain, with our Finished already on the wire so the
 	// server is not waiting on us while this runs.
-	err := VerifyChain(c.chain, c.host, c.verifyNow, c.findRoot)
+	err = VerifyChain(c.chain, c.host, c.verifyNow, c.findRoot)
 	if err != nil {
 		c.fail(err.Error())
 		return

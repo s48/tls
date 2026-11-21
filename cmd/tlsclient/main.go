@@ -3,10 +3,10 @@
 // server sends back. It is fresh code -- not a port of web.c's
 // browser/HTTP glue -- wiring the tls13 package to a real net.Conn.
 //
-// Run `go run ./cmd/gencerts` first to create certs/ca-server.pem
-// (and, to present a client certificate, certs/client.{pem,key}) --
-// see that command's own header comment for how the whole PKI is
-// made.
+// mTLS is mandatory: this client always presents a certificate. Run
+// `go run ./cmd/gencerts` first to create certs/ca-server.pem and
+// certs/client.{pem,key} -- see that command's own header comment
+// for how the whole PKI is made.
 package main
 
 import (
@@ -24,19 +24,15 @@ import (
 
 var (
 	caPath   = flag.String("ca", "", "CA certificate (PEM) trusted to verify the server's certificate")
-	certPath = flag.String("cert", "", "this client's certificate (PEM), presented if the server asks (mTLS)")
-	keyPath  = flag.String("key", "", "this client's private key (32-byte raw Ed25519 seed); required with -cert")
+	certPath = flag.String("cert", "", "this client's certificate (PEM) (mTLS, mandatory)")
+	keyPath  = flag.String("key", "", "this client's private key (32-byte raw Ed25519 seed)")
 )
 
 func main() {
 	flag.Parse()
 	args := flag.Args()
-	if len(args) < 1 || *caPath == "" {
-		fmt.Fprintf(os.Stderr, "usage: %s -ca <pem> [-cert <pem> -key <key>] <host> [port] [path]\n", os.Args[0])
-		os.Exit(1)
-	}
-	if (*certPath == "") != (*keyPath == "") {
-		fmt.Fprintf(os.Stderr, "-cert and -key must be given together\n")
+	if len(args) < 1 || *caPath == "" || *certPath == "" || *keyPath == "" {
+		fmt.Fprintf(os.Stderr, "usage: %s -ca <pem> -cert <pem> -key <key> <host> [port] [path]\n", os.Args[0])
 		os.Exit(1)
 	}
 
@@ -71,19 +67,17 @@ func main() {
 	conn := tls13.New(host)
 	conn.SetVerify(time.Now().Unix(), serverCA.Find)
 
-	if *certPath != "" {
-		certDER, err := pemfile.LoadCert(*certPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "load cert: %v\n", err)
-			os.Exit(1)
-		}
-		seed, err := pemfile.LoadKey(*keyPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "load key: %v\n", err)
-			os.Exit(1)
-		}
-		conn.SetClientCert([][]byte{certDER}, seed)
+	certDER, err := pemfile.LoadCert(*certPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "load cert: %v\n", err)
+		os.Exit(1)
 	}
+	seed, err := pemfile.LoadKey(*keyPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "load key: %v\n", err)
+		os.Exit(1)
+	}
+	conn.SetClientCert([][]byte{certDER}, seed)
 
 	out, err := conn.Start()
 	if err != nil {

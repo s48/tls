@@ -42,12 +42,7 @@ func (s *ServerConnT) processHandshakeMsg(hsType byte, body []byte, complete boo
 		s.handleClientFinished(body)
 
 	case hsCertificate:
-		if s.state != serverStateWaitFinished || !s.wantClientCert {
-			// No CertificateRequest was ever sent (mTLS not
-			// configured), so a well-behaved client never sends
-			// this. Reject rather than silently accept an
-			// unauthenticated identity claim from a confused or
-			// malicious peer.
+		if s.state != serverStateWaitFinished {
 			s.fail("tls13: unexpected client certificate message")
 			return
 		}
@@ -58,7 +53,7 @@ func (s *ServerConnT) processHandshakeMsg(hsType byte, body []byte, complete boo
 		s.handleClientCertificate(body)
 
 	case hsCertificateVerify:
-		if s.state != serverStateWaitFinished || !s.wantClientCert {
+		if s.state != serverStateWaitFinished {
 			s.fail("tls13: unexpected client certificate message")
 			return
 		}
@@ -96,10 +91,19 @@ func (s *ServerConnT) processHandshakeMsg(hsType byte, body []byte, complete boo
 
 // handleClientHello parses the ClientHello and, if it offers what
 // this server supports, runs the entire rest of the first flight:
-// ServerHello, EncryptedExtensions, Certificate, CertificateVerify,
-// and the server's own Finished. See the plan's section 2 for why
-// each key-switch happens exactly where it does.
+// ServerHello, EncryptedExtensions, CertificateRequest, Certificate,
+// CertificateVerify, and the server's own Finished. See the plan's
+// section 2 for why each key-switch happens exactly where it does.
 func (s *ServerConnT) handleClientHello(body []byte) {
+	// mTLS is mandatory -- see this package's own header comment on
+	// ServerConnT. Checked before anything else, the same way
+	// ClientConnT.Start refuses before sending anything if SetVerify
+	// was never called.
+	if !s.clientFindRootSet {
+		s.fail("tls13: SetClientVerify must be configured")
+		return
+	}
+
 	r := newWireReader(body)
 	r.u16()     // legacy_version, ignored
 	r.bytes(32) // client random; already in the transcript via feedHandshake
@@ -279,21 +283,17 @@ func (s *ServerConnT) handleClientHello(body []byte) {
 		return
 	}
 
-	// -- mTLS: ask for a client certificate, if SetClientVerify was
-	// called to authenticate one. --
-	if s.clientFindRootSet {
-		s.wantClientCert = true
-		var crBodyArr [maxHSMsg]byte
-		w3 := newWireWriter(crBodyArr[:])
-		buildCertificateRequestMsg(w3)
-		if w3.over {
-			s.fail("tls13: CertificateRequest did not fit")
-			return
-		}
-		s.sendHandshake(hsCertificateRequest, w3.bytesWritten())
-		if s.Failed() {
-			return
-		}
+	// -- mTLS: always ask for a client certificate --
+	var crBodyArr [maxHSMsg]byte
+	w3 := newWireWriter(crBodyArr[:])
+	buildCertificateRequestMsg(w3)
+	if w3.over {
+		s.fail("tls13: CertificateRequest did not fit")
+		return
+	}
+	s.sendHandshake(hsCertificateRequest, w3.bytesWritten())
+	if s.Failed() {
+		return
 	}
 
 	// -- Certificate: one leaf, zero-length request context --
@@ -350,9 +350,9 @@ func (s *ServerConnT) handleClientHello(body []byte) {
 }
 
 // handleClientFinished is the proof that the client holds the
-// handshake secret it was given -- the only authentication a server
-// with no client-certificate support has. Mirrors the verification
-// half of ClientConnT.handleServerFinished, sides swapped.
+// handshake secret it was given, PLUS (mTLS being mandatory) that its
+// certificate verified. Mirrors the verification half of
+// ClientConnT.handleServerFinished, sides swapped.
 func (s *ServerConnT) handleClientFinished(msg []byte) {
 	if len(msg) != HashLen {
 		s.fail("tls13: bad Finished length")
@@ -375,26 +375,20 @@ func (s *ServerConnT) handleClientFinished(msg []byte) {
 	s.rxKey, s.rxIV = TrafficKeys(s.clientAPSecret)
 	s.rxSeq = 0
 
-	if !s.wantClientCert {
-		// No client certificate was ever requested -- a verified
-		// Finished is the whole of client authentication.
-		s.peerAuthOk = true
-	} else {
-		// A client certificate was required: an empty Certificate
-		// (the compliant way to decline) and a Certificate with no
-		// matching CertificateVerify both land here the same way --
-		// one check for both.
-		if !s.haveClientLeaf || !s.clientCertVerified {
-			s.fail("tls13: client did not present a certificate")
-			return
-		}
-		err := VerifyClientChain(s.clientChain, s.clientVerifyNow, s.clientFindRoot)
-		if err != nil {
-			s.fail(err.Error())
-			return
-		}
-		s.peerAuthOk = true
+	// A client certificate is mandatory: an empty Certificate (the
+	// compliant way to decline) and a Certificate with no matching
+	// CertificateVerify both land here the same way -- one check for
+	// both.
+	if !s.haveClientLeaf || !s.clientCertVerified {
+		s.fail("tls13: client did not present a certificate")
+		return
 	}
+	err := VerifyClientChain(s.clientChain, s.clientVerifyNow, s.clientFindRoot)
+	if err != nil {
+		s.fail(err.Error())
+		return
+	}
+	s.peerAuthOk = true
 
 	s.state = serverStateEstablished
 	s.markEstablished()

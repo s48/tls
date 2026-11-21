@@ -22,19 +22,21 @@
 // A peer that offers neither gets a clear error rather than a
 // fallback.
 //
-// -- the server is authenticated --
+// -- mutual authentication is mandatory --
 //
-// The chain is verified (see verify.go in this package) and the
-// CertificateVerify signature is checked before the handshake is
-// allowed to complete. SetVerify MUST be called before Start; without
-// that, Start refuses. There is deliberately no way to run this with
-// verification switched off.
+// The server's chain is verified (see verify.go in this package) and
+// its CertificateVerify signature is checked before the handshake is
+// allowed to complete; SetVerify MUST be called before Start, or
+// Start refuses. The server always sends CertificateRequest, and
+// ClientConnT always answers it with the certificate SetClientCert
+// configured and a CertificateVerify proving it holds that
+// certificate's key; SetClientCert MUST also be called before Start.
+// There is deliberately no way to run this with verification, in
+// either direction, switched off.
 //
 // -- what is not implemented --
 //
 //   - No session resumption or 0-RTT.
-//   - No client certificates. A CertificateRequest is answered with
-//     an empty Certificate; ServerConnT never sends one.
 //   - No HelloRetryRequest. Detected and reported as an error.
 //   - No renegotiation (not a TLS 1.3 concept).
 //   - KeyUpdate IS handled, because a long-lived connection will get
@@ -101,10 +103,9 @@ type ClientConnT struct {
 	thCerts     [32]byte
 	haveThCerts bool
 
-	// -- our own identity, for mTLS -- see SetClientCert. Optional:
-	// if the server never sends a CertificateRequest this is never
-	// used, and if one arrives without this configured, ClientConnT
-	// answers with an empty Certificate, as it always has.
+	// -- our own identity, for mTLS -- see SetClientCert. Mandatory:
+	// the server always sends a CertificateRequest, and Start refuses
+	// unless this has been configured.
 	clientCertDER  [][]byte
 	clientCertSeed [32]byte
 	hasClientCert  bool
@@ -130,10 +131,11 @@ func (c *ClientConnT) SetVerify(now int64, findRoot RootFinderT) {
 	c.findRootSet = findRoot != nil
 }
 
-// SetClientCert configures the certificate ClientConnT presents if the
-// server sends a CertificateRequest (mTLS) -- certDER leaf-first,
-// seed its Ed25519 private key. Optional, and unrelated to
-// SetVerify, which authenticates the SERVER, not us.
+// SetClientCert configures the certificate ClientConnT presents in
+// answer to the server's CertificateRequest (mTLS is mandatory, so
+// this always arrives) -- certDER leaf-first, seed its Ed25519
+// private key. Unrelated to SetVerify, which authenticates the
+// SERVER, not us; both must be called before Start.
 func (c *ClientConnT) SetClientCert(certDER [][]byte, seed [32]byte) {
 	c.clientCertDER = certDER
 	c.clientCertSeed = seed
@@ -141,11 +143,14 @@ func (c *ClientConnT) SetClientCert(certDER [][]byte, seed [32]byte) {
 }
 
 // Start builds the ClientHello and returns the bytes to write to the
-// transport. It refuses (returning an error and no bytes) unless
-// SetVerify was called first.
+// transport. It refuses (returning an error and no bytes) unless both
+// SetVerify and SetClientCert were called first.
 func (c *ClientConnT) Start() ([]byte, error) {
 	if !c.findRootSet {
 		return nil, errors.New("tls13: SetVerify must be configured")
+	}
+	if !c.hasClientCert {
+		return nil, errors.New("tls13: SetClientCert must be configured")
 	}
 
 	_, err := rand.Read(c.clientRandom[:])

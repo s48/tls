@@ -4,9 +4,10 @@
 // is fresh code -- not a port of anything in zeitlos, which has no
 // server -- wiring the tls13 package's ServerConnT to real net.Conns.
 //
-// Run `go run ./cmd/gencerts` first to create certs/server.{pem,key}
-// (and, to require a client certificate, certs/ca-client.pem) -- see
-// that command's own header comment for how the whole PKI is made.
+// mTLS is mandatory: every client must present a certificate this
+// server verifies against -ca. Run `go run ./cmd/gencerts` first to
+// create certs/server.{pem,key} and certs/ca-client.pem -- see that
+// command's own header comment for how the whole PKI is made.
 package main
 
 import (
@@ -24,15 +25,15 @@ import (
 var (
 	certPath = flag.String("cert", "", "this server's certificate (PEM)")
 	keyPath  = flag.String("key", "", "this server's private key (32-byte raw Ed25519 seed)")
-	caPath   = flag.String("ca", "", "CA certificate (PEM) trusted to verify a client certificate; enables mTLS")
+	caPath   = flag.String("ca", "", "CA certificate (PEM) trusted to verify the client's certificate (mTLS, mandatory)")
 )
 
 func main() {
 	flag.Parse()
 	args := flag.Args()
 
-	if *certPath == "" || *keyPath == "" {
-		fmt.Fprintf(os.Stderr, "usage: %s -cert <pem> -key <key> [-ca <pem>] [port]\n", os.Args[0])
+	if *certPath == "" || *keyPath == "" || *caPath == "" {
+		fmt.Fprintf(os.Stderr, "usage: %s -cert <pem> -key <key> -ca <pem> [port]\n", os.Args[0])
 		os.Exit(1)
 	}
 
@@ -47,18 +48,15 @@ func main() {
 		os.Exit(1)
 	}
 
-	var clientCAs *rootstore.StoreT
-	if *caPath != "" {
-		caPEM, err := os.ReadFile(*caPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "read ca: %v\n", err)
-			os.Exit(1)
-		}
-		clientCAs, err = rootstore.Load(caPEM)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "load ca: %v\n", err)
-			os.Exit(1)
-		}
+	caPEM, err := os.ReadFile(*caPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "read ca: %v\n", err)
+		os.Exit(1)
+	}
+	clientCAs, err := rootstore.Load(caPEM)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "load ca: %v\n", err)
+		os.Exit(1)
 	}
 
 	port := "8443"
@@ -74,9 +72,7 @@ func main() {
 	defer ln.Close()
 
 	fmt.Printf("listening on %s\n", ln.Addr())
-	if clientCAs != nil {
-		fmt.Printf("requiring a client certificate, verified against %s\n", *caPath)
-	}
+	fmt.Printf("requiring a client certificate, verified against %s\n", *caPath)
 
 	for {
 		raw, err := ln.Accept()
@@ -92,9 +88,7 @@ func serve(raw net.Conn, certDER []byte, seed [32]byte, clientCAs *rootstore.Sto
 	defer raw.Close()
 
 	conn := tls13.NewServer([][]byte{certDER}, seed)
-	if clientCAs != nil {
-		conn.SetClientVerify(time.Now().Unix(), clientCAs.Find)
-	}
+	conn.SetClientVerify(time.Now().Unix(), clientCAs.Find)
 
 	// logStatusChange prints every transition Status reports (there
 	// are at most three: handshaking -> established, then ->

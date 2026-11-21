@@ -5,14 +5,15 @@
 // everything this shares with ClientConnT (the record layer, handshake
 // reassembly, Write/Close/Progress).
 //
-// -- client certificates (mTLS), optional --
+// -- mutual TLS is mandatory --
 //
-// ServerConnT only sends CertificateRequest, and only expects a client
-// Certificate/CertificateVerify in reply, when SetClientVerify has
-// been called; see handleClientHello. Not calling it is the default
-// and is fully backward compatible: no CertificateRequest, no client
-// cert, connCoreT's peerAuthOk set true the moment the client's
-// Finished verifies, exactly as before this existed.
+// SetClientVerify MUST be called before the first ClientHello
+// arrives; see handleClientHello. ServerConnT always sends
+// CertificateRequest and always requires the client's certificate to
+// verify against the configured CA -- there is no way to run this
+// without authenticating the client, the same way SetVerify on
+// ClientConnT (conn.go) leaves no way to run without authenticating
+// the server.
 package tls13
 
 import (
@@ -48,13 +49,11 @@ type ServerConnT struct {
 	// generated fresh per connection in handleClientHello. --
 	priv, pub [32]byte
 
-	// -- mTLS (client certificate) configuration, optional; see
-	// SetClientVerify. wantClientCert is decided once, in
-	// handleClientHello, from whether it was called. --
+	// -- mTLS (client certificate) configuration: mandatory, see
+	// SetClientVerify and this file's own header comment. --
 	clientVerifyNow   int64
 	clientFindRoot    RootFinderT
 	clientFindRootSet bool
-	wantClientCert    bool
 
 	// -- the client's certificate chain, once requested -- mirrors
 	// ClientConnT's own chain/leaf/thCerts fields exactly. --
@@ -91,10 +90,9 @@ func NewServer(certDER [][]byte, seed [32]byte) *ServerConnT {
 }
 
 // SetClientVerify configures CA-chain verification of the client's
-// certificate (mTLS): once called, ServerConnT sends a
-// CertificateRequest and requires the client to present a certificate
-// that verifies. now is Unix seconds; see VerifyClientChain. Not
-// calling it (the default) requests no client certificate at all.
+// certificate. MUST be called before the first ClientHello arrives --
+// mutual TLS is mandatory, not optional; see this file's own header
+// comment. now is Unix seconds; see VerifyClientChain.
 func (s *ServerConnT) SetClientVerify(now int64, findRoot RootFinderT) {
 	s.clientVerifyNow = now
 	s.clientFindRoot = findRoot
@@ -136,8 +134,8 @@ func (s *ServerConnT) markClosed() {
 // hsBufferFor routes a Certificate message into its own larger
 // buffer -- mirrors ClientConnT.hsBufferFor exactly, for the same
 // reason: a certificate chain routinely exceeds the size worth
-// giving every other message, and this side now receives one too
-// whenever mTLS is configured.
+// giving every other message, and this side always receives one too,
+// since mTLS is mandatory.
 func (s *ServerConnT) hsBufferFor(hsType byte) bufferT {
 	if hsType == hsCertificate {
 		return s.certBody
