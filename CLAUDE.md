@@ -7,6 +7,13 @@ production code; every primitive is its own implementation.
 `crypto/tls`/`crypto/*` are allowed in `_test.go` files only, for
 cross-checking and reference servers.
 
+## Scratch files
+
+`foo`, `bar`, and `baz` at the repo root are the user's own ad hoc
+scratch files for whatever they're doing at the moment. They're
+always safe to ignore — never flag, stage, commit, or otherwise touch
+them.
+
 ## Two crypto implementations: `main` vs `fast_crypto`
 
 `crypto/curve25519`, `crypto/ecdsa`, and `crypto/ed25519` each exist
