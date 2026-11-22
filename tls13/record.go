@@ -26,17 +26,11 @@ var errOversizedRecord = errors.New("tls13: outgoing record too large")
 // plaintextRecordBytes builds a plaintext (pre-encryption) record:
 // the 5-byte header plus body, unchanged. Used before either side
 // has activated transmit keys.
-func plaintextRecordBytes(recType byte, body []byte) ([]byte, error) {
-	if maxRecord < len(body) {
+func plaintextRecordBytes(recType byte, bodyLen int) ([]byte, error) {
+	if maxRecord < bodyLen {
 		return nil, errOversizedRecord
 	}
-	out := make([]byte, 5+len(body))
-	out[0] = recType
-	out[1], out[2] = 0x03, 0x03
-	out[3] = byte(len(body) >> 8)
-	out[4] = byte(len(body))
-	copy(out[5:], body)
-	return out, nil
+	return []byte{recType, 3, 3, byte(bodyLen >> 8), byte(bodyLen)}, nil
 }
 
 // sealRecord builds one encrypted TLS 1.3 record for innerType/body
@@ -52,30 +46,20 @@ func plaintextRecordBytes(recType byte, body []byte) ([]byte, error) {
 // recovered after decryption (see openRecord). The additional data is
 // the outer header exactly as it goes on the wire, INCLUDING the
 // length of the ciphertext and tag.
-func sealRecord(key [32]byte, iv [12]byte, seq uint64, innerType byte, body []byte) ([]byte, error) {
+func sealRecord(key [32]byte, iv [12]byte, seq uint64, innerType byte, body []byte) ([][]byte, error) {
 	inner := len(body) + 1 + TagLen
 	if maxRecord < inner {
 		return nil, errOversizedRecord
 	}
-
-	var ad [5]byte
-	ad[0] = recApplicationData
-	ad[1], ad[2] = 0x03, 0x03
-	ad[3] = byte(inner >> 8)
-	ad[4] = byte(inner)
-
+	ad, _ := plaintextRecordBytes(recApplicationData, inner)
 	plainWithType := make([]byte, len(body)+1)
 	copy(plainWithType, body)
 	plainWithType[len(body)] = innerType // the real content type, inside
 
 	nonce := Nonce(iv, seq)
-	ciphertext, tag := AEADSeal(key, nonce, ad[:], plainWithType)
+	ciphertext, tag := AEADSeal(key, nonce, ad, plainWithType)
 
-	out := make([]byte, 0, 5+len(ciphertext)+TagLen)
-	out = append(out, ad[:]...)
-	out = append(out, ciphertext...)
-	out = append(out, tag[:]...)
-	return out, nil
+	return [][]byte{ad, ciphertext, tag[:]}, nil
 }
 
 // openRecord decrypts outerBody -- the ciphertext and tag that
@@ -97,8 +81,7 @@ func openRecord(key [32]byte, iv [12]byte, seq uint64, outerBody []byte) (innerT
 	ad[4] = byte(len(outerBody))
 
 	nonce := Nonce(iv, seq)
-	var tag [TagLen]byte
-	copy(tag[:], outerBody[plainLen:])
+	tag := ([TagLen]byte)(outerBody[plainLen:])
 
 	opened, okOpen := AEADOpen(key, nonce, ad[:], outerBody[:plainLen], tag)
 	if !okOpen {

@@ -189,7 +189,7 @@ func mgf1(seed []byte, maskLen int) []byte {
 		d := sha256.New()
 		d.Write(seed)
 		d.Write(cb[:])
-		digest := d.Sum(nil)
+		digest := d.Sum()
 
 		need := maskLen - len(mask)
 		if len(digest) < need {
@@ -304,7 +304,7 @@ func VerifyPSSSHA256(n, e, sig []byte, hash [32]byte) bool {
 	d.Write(pad8[:])
 	d.Write(hash[:])
 	d.Write(salt)
-	hp := d.Sum(nil)
+	hp := d.Sum()
 
 	return eq(hp, h)
 }

@@ -23,9 +23,7 @@ func hexArray32(t *testing.T, s string) [32]byte {
 	if len(b) != 32 {
 		t.Fatalf("expected 32 bytes, got %d", len(b))
 	}
-	var a [32]byte
-	copy(a[:], b)
-	return a
+	return ([32]byte)(b)
 }
 
 // Synthetic, fixed inputs matching

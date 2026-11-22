@@ -16,10 +16,8 @@ func hb(t *testing.T, s string) []byte {
 
 // RFC 8439 section 2.3.2 test vector.
 func TestChaCha20Block(t *testing.T) {
-	var key [32]byte
-	copy(key[:], hb(t, "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
-	var nonce [12]byte
-	copy(nonce[:], hb(t, "000000090000004a00000000"))
+	key := ([32]byte)(hb(t, "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+	nonce := ([12]byte)(hb(t, "000000090000004a00000000"))
 
 	want := hb(t, "10f1e7e4d13b5915500fdd1fa32071c4"+
 		"c7d1f4c733c068030422aa9ac3d46c4e"+
@@ -35,12 +33,13 @@ func TestChaCha20Block(t *testing.T) {
 
 // RFC 8439 section 2.5.2 test vector.
 func TestPoly1305MAC(t *testing.T) {
-	var key [32]byte
-	copy(key[:], hb(t, "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b"))
+	key := hb(t, "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
 	msg := []byte("Cryptographic Forum Research Group")
 	want := hb(t, "a8061dc1305136c6c22b8baf0c0127a9")
 
-	got := Poly1305(key, msg)
+	p := NewPoly1305(key)
+	p.Hash(msg)
+	got := p.Result()
 	if !bytes.Equal(got[:], want) {
 		t.Errorf("mac mismatch:\n got %x\nwant %x", got, want)
 	}
@@ -48,10 +47,8 @@ func TestPoly1305MAC(t *testing.T) {
 
 // RFC 8439 section 2.8.2 full AEAD test vector.
 func TestAEAD_RFC8439(t *testing.T) {
-	var key [32]byte
-	copy(key[:], hb(t, "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"))
-	var nonce [12]byte
-	copy(nonce[:], hb(t, "070000004041424344454647"))
+	key := ([32]byte)(hb(t, "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"))
+	nonce := ([12]byte)(hb(t, "070000004041424344454647"))
 	ad := hb(t, "50515253c0c1c2c3c4c5c6c7")
 	plaintext := []byte("Ladies and Gentlemen of the class of '99: " +
 		"If I could offer you only one tip for the future, " +
@@ -85,10 +82,8 @@ func TestAEAD_RFC8439(t *testing.T) {
 }
 
 func TestOpenRejectsTamperedCiphertextAndAD(t *testing.T) {
-	var key [32]byte
-	copy(key[:], hb(t, "0101010101010101010101010101010101010101010101010101010101010101"))
-	var nonce [12]byte
-	copy(nonce[:], hb(t, "020202020202020202020202"))
+	key := ([32]byte)(hb(t, "0101010101010101010101010101010101010101010101010101010101010101"))
+	nonce := ([12]byte)(hb(t, "020202020202020202020202"))
 	ad := []byte("associated data")
 	plaintext := []byte("some plaintext to protect")
 
@@ -113,8 +108,7 @@ func TestOpenRejectsTamperedCiphertextAndAD(t *testing.T) {
 		t.Error("Open accepted tampered associated data")
 	}
 
-	var wrongTag [16]byte
-	copy(wrongTag[:], tag[:])
+	wrongTag := tag
 	wrongTag[0] ^= 0x01
 	_, ok = Open(key, nonce, ad, ciphertext, wrongTag)
 	if ok {
@@ -123,10 +117,8 @@ func TestOpenRejectsTamperedCiphertextAndAD(t *testing.T) {
 }
 
 func TestSealOpenEmptyAndOddLengths(t *testing.T) {
-	var key [32]byte
-	copy(key[:], hb(t, "0303030303030303030303030303030303030303030303030303030303030303"[:64]))
-	var nonce [12]byte
-	copy(nonce[:], hb(t, "040404040404040404040404"))
+	key := ([32]byte)(hb(t, "0303030303030303030303030303030303030303030303030303030303030303"[:64]))
+	nonce := ([12]byte)(hb(t, "040404040404040404040404"))
 
 	for _, n := range []int{0, 1, 15, 16, 17, 63, 64, 65, 200} {
 		plaintext := make([]byte, n)

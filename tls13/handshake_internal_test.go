@@ -32,8 +32,7 @@ func TestHandleServerFinishedRequiresCertificateVerify(t *testing.T) {
 	c.serverHSSecret = serverHSSecret
 
 	snapshot := c.thPreMsg
-	var thBefore [32]byte
-	copy(thBefore[:], snapshot.Sum(nil))
+	thBefore := ([32]byte)(snapshot.Sum())
 	validFinished := Finished(serverHSSecret, thBefore)
 
 	// Certificate arrived and parsed, but CertificateVerify never

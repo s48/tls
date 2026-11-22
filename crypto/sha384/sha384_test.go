@@ -69,7 +69,7 @@ func TestStreaming(t *testing.T) {
 	for i := 0; i < len(data); i++ {
 		d.Write(data[i : i+1])
 	}
-	got := d.Sum(nil)
+	got := d.Sum()
 	want := Sum384(data)
 	if !bytes.Equal(got, want[:]) {
 		t.Fatalf("streaming mismatch: got %x want %x", got, want)

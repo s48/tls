@@ -58,8 +58,7 @@ func TestStreaming(t *testing.T) {
 	for i := 0; i < len(data); i++ {
 		d.Write(data[i : i+1])
 	}
-	var got [Size]byte
-	copy(got[:], d.Sum(nil))
+	got := ([Size]byte)(d.Sum())
 	if got != want {
 		t.Errorf("streaming byte-at-a-time mismatch: got %x want %x", got, want)
 	}
@@ -68,13 +67,13 @@ func TestStreaming(t *testing.T) {
 func TestSumNonDestructive(t *testing.T) {
 	d := New()
 	d.Write([]byte("hello"))
-	sum1 := d.Sum(nil)
-	sum2 := d.Sum(nil)
+	sum1 := d.Sum()
+	sum2 := d.Sum()
 	if !bytes.Equal(sum1, sum2) {
 		t.Fatalf("Sum not idempotent: %x vs %x", sum1, sum2)
 	}
 	d.Write([]byte(" world"))
-	sum3 := d.Sum(nil)
+	sum3 := d.Sum()
 	want := Sum256([]byte("hello world"))
 	if !bytes.Equal(sum3, want[:]) {
 		t.Fatalf("Write after Sum broken: got %x want %x", sum3, want)
@@ -93,13 +92,13 @@ func TestSnapshot(t *testing.T) {
 
 	d.Write([]byte("second part"))
 
-	gotOriginal := d.Sum(nil)
+	gotOriginal := d.Sum()
 	wantOriginal := Sum256([]byte("first part second part"))
 	if !bytes.Equal(gotOriginal, wantOriginal[:]) {
 		t.Fatalf("original mismatch: got %x want %x", gotOriginal, wantOriginal)
 	}
 
-	gotSnapshot := snapshot.Sum(nil)
+	gotSnapshot := snapshot.Sum()
 	wantSnapshot := Sum256([]byte("first part "))
 	if !bytes.Equal(gotSnapshot, wantSnapshot[:]) {
 		t.Fatalf("snapshot mismatch: got %x want %x", gotSnapshot, wantSnapshot)
@@ -107,7 +106,7 @@ func TestSnapshot(t *testing.T) {
 
 	// snapshot must also remain independently writable without affecting d.
 	snapshot.Write([]byte("diverged"))
-	gotSnapshot2 := snapshot.Sum(nil)
+	gotSnapshot2 := snapshot.Sum()
 	wantSnapshot2 := Sum256([]byte("first part diverged"))
 	if !bytes.Equal(gotSnapshot2, wantSnapshot2[:]) {
 		t.Fatalf("snapshot divergence mismatch: got %x want %x", gotSnapshot2, wantSnapshot2)

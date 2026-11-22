@@ -48,7 +48,7 @@ func (core *ConnT) processClientHandshakeMsg(hsType byte, body []byte) {
 		core.handleCertificate(body)
 
 	case hsCertificateVerify:
-		core.handleCertificateVerify(body)
+		core.handleCertificateVerify(body,certVerifyContextServer)
 
 	case hsCertificateRequest:
 		// Answered with our own Certificate (mTLS is mandatory) but
@@ -202,9 +202,7 @@ func (core *ConnT) handleServerHello(msg []byte) {
 		return
 	}
 
-	var peerArr [32]byte
-	copy(peerArr[:], peer)
-	shared := curve25519.X25519(core.priv, peerArr)
+	shared := curve25519.X25519(core.priv, ([32]byte)(peer))
 
 	// An all-zero shared secret means a peer public key in the small
 	// subgroup.
@@ -220,8 +218,7 @@ func (core *ConnT) handleServerHello(msg []byte) {
 	// transcript has to keep accumulating for the messages still to
 	// come.
 	snapshot := core.transcript
-	var th [32]byte
-	copy(th[:], snapshot.Sum(nil))
+	th := ([32]byte)(snapshot.Sum())
 
 	core.clientHSSecret = DeriveSecret(core.handshakeSecret, "c hs traffic", th)
 	core.serverHSSecret = DeriveSecret(core.handshakeSecret, "s hs traffic", th)
@@ -341,9 +338,7 @@ func (core *ConnT) handleCertificate(body []byte) {
 	// The transcript through Certificate is what CertificateVerify
 	// signs. Snapshot it now: by the time that message has been
 	// reassembled it is itself in the running hash.
-	snapshot := core.transcript
-	copy(core.thPeerCerts[:], snapshot.Sum(nil))
-	core.haveThPeerCerts = true
+	core.thPeerCerts = core.transcript.Sum()
 }
 
 // The two context strings a CertificateVerify's preamble can use (RFC
@@ -364,14 +359,14 @@ const (
 // signing its own) and the server (signing its own, and -- over mTLS
 // -- verifying the client's), which is why this lives in one place
 // rather than four.
-func certificateVerifyPreamble(transcriptHash [HashLen]byte, context string) []byte {
-	preamble := make([]byte, 0, 64+len(context)+1+HashLen)
+func certificateVerifyPreamble(transcriptHash []byte, context string) []byte {
+	preamble := make([]byte, 64, 64+len(context)+1+HashLen)
 	for i := 0; i < 64; i++ {
-		preamble = append(preamble, 0x20)
+		preamble[i] = 0x20
 	}
 	preamble = append(preamble, context...)
 	preamble = append(preamble, 0x00)
-	preamble = append(preamble, transcriptHash[:]...)
+	preamble = append(preamble, transcriptHash...)
 	return preamble
 }
 
@@ -469,12 +464,12 @@ func verifyCertificateVerify(key peerKeyT, preamble []byte, body []byte) error {
 // leaf's private key (RFC 8446 section 4.4.3). Without this the chain
 // means nothing: a chain is public, so anyone can replay one. Ported
 // from handle_certificate_verify.
-func (core *ConnT) handleCertificateVerify(body []byte) {
-	if !core.havePeerLeaf || !core.haveThPeerCerts {
+func (core *ConnT) handleCertificateVerify(body []byte, context string) {
+	if !core.havePeerLeaf || core.thPeerCerts == nil {
 		core.fail("tls13: CertificateVerify before Certificate")
 		return
 	}
-	preamble := certificateVerifyPreamble(core.thPeerCerts, certVerifyContextServer)
+	preamble := certificateVerifyPreamble(core.thPeerCerts, context)
 	err := verifyCertificateVerify(core.peerKey, preamble, body)
 	if err != nil {
 		core.fail("tls13: " + err.Error())
@@ -508,8 +503,7 @@ func (core *ConnT) handleServerFinished(msg []byte) {
 	// hash, header and all. That is why thPreMsg exists: it was
 	// copied before the header went in.
 	snapshot := core.thPreMsg
-	var thBefore [32]byte
-	copy(thBefore[:], snapshot.Sum(nil))
+	thBefore := ([32]byte)(snapshot.Sum())
 
 	expect := Finished(core.serverHSSecret, thBefore)
 	if !constantTimeEqual(expect[:], msg) {
@@ -532,8 +526,7 @@ func (core *ConnT) handleServerFinished(msg []byte) {
 	// server Finished -- which is now current, since it was added
 	// before this function ran.
 	snapshot2 := core.transcript
-	var thAfter [32]byte
-	copy(thAfter[:], snapshot2.Sum(nil))
+	thAfter := ([32]byte)(snapshot2.Sum())
 
 	core.masterSecret = MasterSecret(core.handshakeSecret)
 	core.clientAPSecret = DeriveSecret(core.masterSecret, "c ap traffic", thAfter)
@@ -568,10 +561,7 @@ func (core *ConnT) handleServerFinished(msg []byte) {
 		return
 	}
 
-	snapshotCerts := core.transcript
-	var thClientCerts [32]byte
-	copy(thClientCerts[:], snapshotCerts.Sum(nil))
-
+	thClientCerts := core.transcript.Sum()
 	preamble := certificateVerifyPreamble(thClientCerts, certVerifyContextClient)
 	sig := ed25519.Sign(core.ownCertSeed, preamble)
 	core.sendHandshake(hsCertificateVerify, buildCertificateVerifyMsg(sig))
@@ -579,9 +569,8 @@ func (core *ConnT) handleServerFinished(msg []byte) {
 		return
 	}
 
-	var thFin [32]byte
 	snapshot3 := core.transcript
-	copy(thFin[:], snapshot3.Sum(nil))
+	thFin := ([32]byte)(snapshot3.Sum())
 
 	verify := Finished(core.clientHSSecret, thFin)
 	core.sendHandshake(hsFinished, verify[:])

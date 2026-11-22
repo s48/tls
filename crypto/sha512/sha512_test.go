@@ -56,7 +56,7 @@ func TestMillionA(t *testing.T) {
 	for i := 0; i < 1000; i++ {
 		d.Write(buf)
 	}
-	got := d.Sum(nil)
+	got := d.Sum()
 	if hex.EncodeToString(got) != want {
 		t.Errorf("got %x, want %s", got, want)
 	}
@@ -71,14 +71,14 @@ func TestSnapshotByValueCopyIsIndependent(t *testing.T) {
 	d.Write([]byte("EXTRA DATA THAT MUST NOT AFFECT THE SNAPSHOT"))
 
 	snap.Write([]byte("world"))
-	got := snap.Sum(nil)
+	got := snap.Sum()
 	if !bytes.Equal(got, snapshotSum[:]) {
 		t.Errorf("snapshot diverged: got %x want %x", got, snapshotSum)
 	}
 
 	// original must still be independently correct for its own data
 	want := Sum512([]byte("hello EXTRA DATA THAT MUST NOT AFFECT THE SNAPSHOT"))
-	got2 := d.Sum(nil)
+	got2 := d.Sum()
 	if !bytes.Equal(got2, want[:]) {
 		t.Errorf("original diverged: got %x want %x", got2, want)
 	}
@@ -106,7 +106,7 @@ func TestCrossCheckStdlib(t *testing.T) {
 			}
 			d.Write(data[off:end])
 		}
-		gotInc := d.Sum(nil)
+		gotInc := d.Sum()
 		if !bytes.Equal(gotInc, want[:]) {
 			t.Fatalf("incremental len %d chunk %d: got %x want %x", n, chunk, gotInc, want)
 		}
@@ -120,7 +120,7 @@ func TestNewWithState(t *testing.T) {
 	msg := []byte(strings.Repeat("x", 300))
 	d1.Write(msg)
 	d2.Write(msg)
-	if !bytes.Equal(d1.Sum(nil), d2.Sum(nil)) {
+	if !bytes.Equal(d1.Sum(), d2.Sum()) {
 		t.Fatal("NewWithState(StdIV) does not match New()")
 	}
 }

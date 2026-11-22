@@ -89,9 +89,7 @@ func stdlibExtract(salt, ikm []byte) [32]byte {
 	}
 	mac := hmac.New(sha256.New, salt)
 	mac.Write(ikm)
-	var out [32]byte
-	copy(out[:], mac.Sum(nil))
-	return out
+	return ([32]byte)(mac.Sum(nil))
 }
 
 func stdlibExpand(prk [32]byte, info []byte, length int) []byte {

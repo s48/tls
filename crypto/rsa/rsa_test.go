@@ -11,9 +11,7 @@ import (
 )
 
 func hash32(v []byte) [32]byte {
-	var h [32]byte
-	copy(h[:], v)
-	return h
+	return ([32]byte)(v)
 }
 
 // -- real-world vectors, transcribed mechanically from

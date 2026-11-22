@@ -30,18 +30,16 @@ func (d *DigestT) Write(p []byte) (int, error) {
 	return d.d.Write(p)
 }
 
-// Sum appends the 48-byte SHA-384 digest to dst, truncated from the
-// underlying 64-byte SHA-512-shaped output. Truncation is part of the
-// definition, not an optimization: the remaining 16 bytes are discarded.
-func (d *DigestT) Sum(dst []byte) []byte {
-	full := d.d.Sum(nil)
-	return append(dst, full[:Size]...)
+// Sum returns the 48-byte SHA-384 digest, truncated from the underlying
+// 64-byte SHA-512-shaped output. Truncation is part of the definition, not
+// an optimization: the remaining 16 bytes are discarded.
+func (d *DigestT) Sum() []byte {
+	full := d.d.Sum()
+	return full[:Size]
 }
 
 func Sum384(data []byte) [Size]byte {
 	d := New()
 	d.Write(data)
-	var out [Size]byte
-	copy(out[:], d.Sum(nil))
-	return out
+	return ([Size]byte)(d.Sum())
 }

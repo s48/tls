@@ -31,7 +31,7 @@ func HmacSha256(key, data []byte) [32]byte {
 	if 0 < len(data) {
 		inner.Write(data)
 	}
-	innerSum := inner.Sum(nil)
+	innerSum := inner.Sum()
 
 	for i := range pad {
 		pad[i] = k[i] ^ 0x5c
@@ -40,7 +40,5 @@ func HmacSha256(key, data []byte) [32]byte {
 	outer.Write(pad)
 	outer.Write(innerSum)
 
-	var out [32]byte
-	copy(out[:], outer.Sum(nil))
-	return out
+	return ([32]byte)(outer.Sum())
 }

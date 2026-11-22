@@ -228,8 +228,7 @@ func decodePoint(b []byte) (pointT, bool) {
 	if len(b) != 32 {
 		return pointT{}, false
 	}
-	var tmp [32]byte
-	copy(tmp[:], b)
+	tmp := ([32]byte)(b)
 	signBit := tmp[31] >> 7
 	tmp[31] &= 0x7F
 
@@ -276,7 +275,7 @@ func hashReduce(a, b, c []byte) [32]byte {
 	d.Write(a)
 	d.Write(b)
 	d.Write(c)
-	sum := d.Sum(nil)
+	sum := d.Sum()
 
 	n := leBytesToInt(sum)
 	n = bignum.Mod(n, scalarL)

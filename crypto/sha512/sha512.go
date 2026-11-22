@@ -65,10 +65,9 @@ func (d *DigestT) Write(p []byte) (int, error) {
 	return total, nil
 }
 
-// Sum appends the current hash to dst without modifying the receiver's
-// state, so further Writes may follow (Go hash.Hash contract), unlike the
-// C's destructive crypto_sha512_final.
-func (d *DigestT) Sum(dst []byte) []byte {
+// Sum returns the current hash without modifying the receiver's state, so
+// further Writes may follow, unlike the C's destructive crypto_sha512_final.
+func (d *DigestT) Sum() []byte {
 	work := *d // by-value copy: finalize on the copy, leave d untouched
 
 	tail := make([]byte, 0, BlockSize*2)
@@ -91,15 +90,13 @@ func (d *DigestT) Sum(dst []byte) []byte {
 	for i, hv := range work.h {
 		binary.BigEndian.PutUint64(out[i*8:], hv)
 	}
-	return append(dst, out[:]...)
+	return out[:]
 }
 
 func Sum512(data []byte) [Size]byte {
 	d := New()
 	d.Write(data)
-	var out [Size]byte
-	copy(out[:], d.Sum(nil))
-	return out
+	return ([Size]byte)(d.Sum())
 }
 
 func rotr(x uint64, c uint) uint64 { return (x >> c) | (x << (64 - c)) }

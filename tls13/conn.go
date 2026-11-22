@@ -69,6 +69,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 
 	"tls13/crypto/curve25519"
 	"tls13/crypto/sha256"
@@ -132,7 +133,7 @@ type ConnT struct {
 	amServer bool
 	state    connStateT
 
-	outBuf []byte // bytes queued for the transport, drained by ProcessIncoming/Send/Close/Start
+	outBufs [][]byte // bytes queued for the transport, drained by drainOut
 	appBuf []byte // decrypted application data queued, drained by ProcessIncoming
 
 	err error
@@ -182,8 +183,7 @@ type ConnT struct {
 	// CertificateVerify signature covers. --
 	peerKey         peerKeyT
 	havePeerLeaf    bool
-	thPeerCerts     [32]byte
-	haveThPeerCerts bool
+	thPeerCerts     []byte
 
 	// peerCertVerified reports whether the peer's CertificateVerify
 	// signature checked out -- set by handleCertificateVerify
@@ -468,8 +468,8 @@ func (core *ConnT) markEstablished() { core.status = StatusEstablished }
 // drainOut returns and clears the bytes queued for the transport
 // since the last drain.
 func (core *ConnT) drainOut() []byte {
-	out := core.outBuf
-	core.outBuf = nil
+	out := slices.Concat(core.outBufs...)
+	core.outBufs = nil
 	return out
 }
 
@@ -542,12 +542,12 @@ func (core *ConnT) sendRecord(recType byte, body []byte) {
 	}
 
 	if !core.txEncrypted {
-		out, err := plaintextRecordBytes(recType, body)
+		header, err := plaintextRecordBytes(recType, len(body))
 		if err != nil {
 			core.fail(err.Error())
 			return
 		}
-		core.outBuf = append(core.outBuf, out...)
+		core.outBufs = append(core.outBufs, header, body)
 		return
 	}
 
@@ -557,7 +557,7 @@ func (core *ConnT) sendRecord(recType byte, body []byte) {
 		return
 	}
 	core.txSeq++
-	core.outBuf = append(core.outBuf, out...)
+	core.outBufs = append(core.outBufs, out...)
 }
 
 func (core *ConnT) sendAlert(level, desc byte) {

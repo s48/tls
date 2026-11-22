@@ -48,7 +48,7 @@ func (core *ConnT) processServerHandshakeMsg(hsType byte, body []byte) {
 			core.fail("tls13: unexpected client certificate message")
 			return
 		}
-		core.handleClientCertificateVerify(body)
+		core.handleCertificateVerify(body, certVerifyContextClient)
 
 	case hsKeyUpdate:
 		// Handled rather than ignored, for the same reason the client
@@ -189,10 +189,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 		return
 	}
 	core.pub = curve25519.X25519PublicKey(core.priv)
-
-	var peerArr [32]byte
-	copy(peerArr[:], peerKey)
-	shared := curve25519.X25519(core.priv, peerArr)
+	shared := curve25519.X25519(core.priv, ([32]byte)(peerKey))
 
 	// An all-zero shared secret means a peer public key in the small
 	// subgroup.
@@ -227,8 +224,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 	// -- handshake traffic secrets, same calls the client makes for
 	// its own ServerHello handling, sides swapped --
 	snapshot := core.transcript
-	var th [32]byte
-	copy(th[:], snapshot.Sum(nil))
+	th := ([32]byte)(snapshot.Sum())
 	core.clientHSSecret = DeriveSecret(core.handshakeSecret, "c hs traffic", th)
 	core.serverHSSecret = DeriveSecret(core.handshakeSecret, "s hs traffic", th)
 
@@ -275,10 +271,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 
 	// -- the transcript through Certificate is what CertificateVerify
 	// signs --
-	snapshot2 := core.transcript
-	var thCerts [32]byte
-	copy(thCerts[:], snapshot2.Sum(nil))
-
+	thCerts := core.transcript.Sum()
 	// -- CertificateVerify: sign the same preamble the client already
 	// verifies, with the one key type this server supports --
 	preamble := certificateVerifyPreamble(thCerts, certVerifyContextServer)
@@ -290,8 +283,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 
 	// -- the server's own Finished --
 	snapshot3 := core.transcript
-	var thBeforeOwnFinished [32]byte
-	copy(thBeforeOwnFinished[:], snapshot3.Sum(nil))
+	thBeforeOwnFinished := ([32]byte)(snapshot3.Sum())
 	serverFinished := Finished(core.serverHSSecret, thBeforeOwnFinished)
 	core.sendHandshake(hsFinished, serverFinished[:])
 	if core.Failed() {
@@ -301,8 +293,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 	// -- application secrets, from the transcript through the
 	// server's OWN Finished (now current) --
 	snapshot4 := core.transcript
-	var thAfter [32]byte
-	copy(thAfter[:], snapshot4.Sum(nil))
+	thAfter := ([32]byte)(snapshot4.Sum())
 	core.masterSecret = MasterSecret(core.handshakeSecret)
 	core.clientAPSecret = DeriveSecret(core.masterSecret, "c ap traffic", thAfter)
 	core.serverAPSecret = DeriveSecret(core.masterSecret, "s ap traffic", thAfter)
@@ -329,8 +320,7 @@ func (core *ConnT) handleClientFinished(msg []byte) {
 	// message -- thPreMsg was snapshotted before this message's
 	// header went into the running hash, in feedHandshake.
 	snapshot := core.thPreMsg
-	var thBefore [32]byte
-	copy(thBefore[:], snapshot.Sum(nil))
+	thBefore := ([32]byte)(snapshot.Sum())
 
 	expect := Finished(core.clientHSSecret, thBefore)
 	if !constantTimeEqual(expect[:], msg) {
@@ -406,27 +396,7 @@ func (core *ConnT) handleClientCertificate(body []byte) {
 	// The transcript through Certificate is what CertificateVerify
 	// signs. Snapshot it now: by the time that message has been
 	// reassembled it is itself in the running hash.
-	snapshot := core.transcript
-	copy(core.thPeerCerts[:], snapshot.Sum(nil))
-	core.haveThPeerCerts = true
-}
-
-// handleClientCertificateVerify is the proof that the client holds
-// the certificate's private key (RFC 8446 section 4.4.3), mirroring
-// the client-role handleCertificateVerify (handshake.go) with the
-// client's context string.
-func (core *ConnT) handleClientCertificateVerify(body []byte) {
-	if !core.havePeerLeaf || !core.haveThPeerCerts {
-		core.fail("tls13: CertificateVerify before Certificate")
-		return
-	}
-	preamble := certificateVerifyPreamble(core.thPeerCerts, certVerifyContextClient)
-	err := verifyCertificateVerify(core.peerKey, preamble, body)
-	if err != nil {
-		core.fail("tls13: " + err.Error())
-		return
-	}
-	core.peerCertVerified = true
+	core.thPeerCerts = core.transcript.Sum()
 }
 
 // serverHelloSuffix is every byte of the ServerHello body after

@@ -75,9 +75,7 @@ func DeriveSecret(secret [HashLen]byte, label string, transcriptHash [HashLen]by
 		// constant strings and HashLen never exceeds the 0xFFFF bound.
 		panic("tlsschedule: DeriveSecret: " + err.Error())
 	}
-	var result [HashLen]byte
-	copy(result[:], out)
-	return result
+	return ([HashLen]byte)(out)
 }
 
 // derived is DeriveSecret(secret, "derived", emptyHash) — the step
@@ -122,9 +120,7 @@ func TrafficKeys(secret [HashLen]byte) (key [KeyLen]byte, iv [IVLen]byte) {
 	if err != nil {
 		panic("tlsschedule: TrafficKeys: " + err.Error())
 	}
-	copy(key[:], k)
-	copy(iv[:], v)
-	return key, iv
+	return ([KeyLen]byte)(k), ([IVLen]byte)(v)
 }
 
 // Finished computes a Finished message's verify_data: HMAC(finishedKey,
@@ -135,9 +131,7 @@ func Finished(baseSecret, transcriptHash [HashLen]byte) [HashLen]byte {
 	if err != nil {
 		panic("tlsschedule: Finished: " + err.Error())
 	}
-	var fkArr [HashLen]byte
-	copy(fkArr[:], fk)
-	return hmac.HmacSha256(fkArr[:], transcriptHash[:])
+	return hmac.HmacSha256(fk, transcriptHash[:])
 }
 
 // UpdateTrafficSecret ratchets a traffic secret forward in place for
@@ -149,7 +143,7 @@ func UpdateTrafficSecret(secret *[HashLen]byte) {
 	if err != nil {
 		panic("tlsschedule: UpdateTrafficSecret: " + err.Error())
 	}
-	copy(secret[:], next)
+	*secret = ([HashLen]byte)(next)
 }
 
 // Nonce builds a per-record AEAD nonce (RFC 8446 §5.3): the static IV

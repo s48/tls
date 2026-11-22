@@ -35,16 +35,14 @@ func SaveCert(path string, der []byte) error {
 
 // LoadKey reads a file holding exactly 32 raw bytes: an Ed25519 seed.
 func LoadKey(path string) ([32]byte, error) {
-	var seed [32]byte
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return seed, err
+		return [32]byte{}, err
 	}
 	if len(data) != 32 {
-		return seed, errors.New("pemfile: " + path + " is not a 32-byte key")
+		return [32]byte{}, errors.New("pemfile: " + path + " is not a 32-byte key")
 	}
-	copy(seed[:], data)
-	return seed, nil
+	return ([32]byte)(data), nil
 }
 
 // SaveKey writes seed to path as a raw 32-byte file.

@@ -30,8 +30,7 @@ func TestRFC8032Vectors(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			var seed [32]byte
-			copy(seed[:], hb(t, c.seed))
+			seed := ([32]byte)(hb(t, c.seed))
 			msg := hb(t, c.msg)
 
 			stdPriv := ed25519.NewKeyFromSeed(seed[:])
@@ -56,8 +55,7 @@ func TestRFC8032Vectors(t *testing.T) {
 }
 
 func TestSignDeterministic(t *testing.T) {
-	var seed [32]byte
-	copy(seed[:], hb(t, "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))
+	seed := ([32]byte)(hb(t, "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))
 	msg := []byte("deterministic signing, please")
 
 	s1 := Sign(seed, msg)

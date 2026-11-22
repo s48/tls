@@ -112,8 +112,6 @@ func chacha20DJB(dst, src []byte, key [32]byte, nonce [8]byte, ctr uint64) {
 // len(dst) determines the amount of keystream produced; if src is nil, dst
 // receives the raw keystream, otherwise len(src) must equal len(dst).
 func ChaCha20IETF(dst, src []byte, key [32]byte, nonce [12]byte, counter uint32) {
-	var djbNonce [8]byte
-	copy(djbNonce[:], nonce[4:12])
 	bigCtr := uint64(counter) + uint64(loadLE32(nonce[0:4]))<<32
-	chacha20DJB(dst, src, key, djbNonce, bigCtr)
+	chacha20DJB(dst, src, key, ([8]byte)(nonce[4:12]), bigCtr)
 }

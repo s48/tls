@@ -2,22 +2,22 @@ package chacha20poly1305
 
 import "encoding/binary"
 
-func pad16(n int) int { return (16 - n%16) % 16 }
-
 // lockAuth ports monocypher.c's lock_auth: the Poly1305 MAC over
 // (ad, zero-padding to 16, ciphertext, zero-padding to 16, 8-byte LE
-// ad_size, 8-byte LE text_size), per RFC 8439 section 2.8.
-func lockAuth(key [32]byte, ad, cipherText []byte) [16]byte {
-	buf := make([]byte, 0, len(ad)+pad16(len(ad))+len(cipherText)+pad16(len(cipherText))+16)
-	buf = append(buf, ad...)
-	buf = append(buf, make([]byte, pad16(len(ad)))...)
-	buf = append(buf, cipherText...)
-	buf = append(buf, make([]byte, pad16(len(cipherText)))...)
+// ad_size, 8-byte LE text_size), per RFC 8439 section 2.8. Pad marks the
+// boundary after each of ad and cipherText instead of this function
+// hashing a zero slice itself.
+func lockAuth(key []byte, ad, cipherText []byte) [16]byte {
+	p := NewPoly1305(key)
+	p.Hash(ad)
+	p.Pad()
+	p.Hash(cipherText)
+	p.Pad()
 	var sizes [16]byte
 	binary.LittleEndian.PutUint64(sizes[0:8], uint64(len(ad)))
 	binary.LittleEndian.PutUint64(sizes[8:16], uint64(len(cipherText)))
-	buf = append(buf, sizes[:]...)
-	return Poly1305(key, buf)
+	p.Hash(sizes[:])
+	return p.Result()
 }
 
 // constantTimeEqual16 ports monocypher.c's crypto_verify16: a branchless,
@@ -45,10 +45,7 @@ func Seal(key [32]byte, nonce [12]byte, ad, plaintext []byte) (ciphertext []byte
 
 	ciphertext = make([]byte, len(plaintext))
 	ChaCha20IETF(ciphertext, plaintext, key, nonce, 1)
-
-	var polyKey [32]byte
-	copy(polyKey[:], authKey[:32])
-	tag = lockAuth(polyKey, ad, ciphertext)
+	tag = lockAuth(authKey[:32], ad, ciphertext)
 	return ciphertext, tag
 }
 
@@ -58,10 +55,7 @@ func Seal(key [32]byte, nonce [12]byte, ad, plaintext []byte) (ciphertext []byte
 func Open(key [32]byte, nonce [12]byte, ad, ciphertext []byte, tag [16]byte) ([]byte, bool) {
 	var authKey [64]byte
 	ChaCha20IETF(authKey[:], nil, key, nonce, 0)
-
-	var polyKey [32]byte
-	copy(polyKey[:], authKey[:32])
-	realTag := lockAuth(polyKey, ad, ciphertext)
+	realTag := lockAuth(authKey[:32], ad, ciphertext)
 	if !constantTimeEqual16(tag, realTag) {
 		return nil, false
 	}

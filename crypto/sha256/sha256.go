@@ -124,10 +124,9 @@ func (d *DigestT) Write(p []byte) (int, error) {
 	return total, nil
 }
 
-// Sum appends the current digest to dst and returns the resulting slice.
-// It does not modify d, so further Writes after Sum continue correctly
-// (matching Go's hash.Hash contract, unlike the C's destructive _final).
-func (d *DigestT) Sum(dst []byte) []byte {
+// Sum returns the current digest. It does not modify d, so further Writes
+// after Sum continue correctly, unlike the C's destructive _final.
+func (d *DigestT) Sum() []byte {
 	// Finish on a copy so d itself is left untouched.
 	tmp := *d
 
@@ -155,14 +154,12 @@ func (d *DigestT) Sum(dst []byte) []byte {
 		out[4*i+3] = byte(tmp.state[i])
 	}
 
-	return append(dst, out[:]...)
+	return out[:]
 }
 
 // Sum256 is the one-shot convenience form.
 func Sum256(data []byte) [Size]byte {
 	d := New()
 	d.Write(data)
-	var out [Size]byte
-	copy(out[:], d.Sum(nil))
-	return out
+	return ([Size]byte)(d.Sum())
 }
