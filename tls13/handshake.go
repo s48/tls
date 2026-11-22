@@ -25,17 +25,14 @@ var hrrRandom = [32]byte{
 	0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C,
 }
 
-// processHandshakeMsg dispatches one fully- (or, for an oversized
-// skipped message, never-) reassembled handshake message. Ported
-// from process_handshake_msg.
-func (c *ClientConnT) processHandshakeMsg(hsType byte, body []byte, complete bool) {
+// processHandshakeMsg dispatches one fully reassembled handshake
+// message -- feedHandshake fails the connection outright, rather than
+// calling this, for one too large to reassemble. Ported from
+// process_handshake_msg.
+func (c *ClientConnT) processHandshakeMsg(hsType byte, body []byte) {
 	switch hsType {
 
 	case hsServerHello:
-		if !complete {
-			c.fail("tls13: ServerHello too large")
-			return
-		}
 		if c.state != stateWaitSH {
 			c.fail("tls13: unexpected ServerHello")
 			return
@@ -43,22 +40,14 @@ func (c *ClientConnT) processHandshakeMsg(hsType byte, body []byte, complete boo
 		c.handleServerHello(body)
 
 	case hsEncryptedExtensions:
-		// Nothing here is acted on: ALPN was offered, and a server
-		// that selected something other than http/1.1 would say so
-		// here, but there is no content negotiation to react to it.
+		// Nothing here is acted on: a server that selected ALPN would
+		// say so here, but this client never offers ALPN, so there is
+		// no content negotiation to react to.
 
 	case hsCertificate:
-		if !complete {
-			c.fail("tls13: certificate chain too large")
-			return
-		}
 		c.handleCertificate(body)
 
 	case hsCertificateVerify:
-		if !complete {
-			c.fail("tls13: CertificateVerify too large")
-			return
-		}
 		c.handleCertificateVerify(body)
 
 	case hsCertificateRequest:
@@ -71,17 +60,13 @@ func (c *ClientConnT) processHandshakeMsg(hsType byte, body []byte, complete boo
 			c.fail("tls13: unexpected post-handshake CertificateRequest")
 			return
 		}
-		if !complete || len(body) < 1 || body[0] != 0 {
+		if len(body) < 1 || body[0] != 0 {
 			c.fail("tls13: bad CertificateRequest")
 			return
 		}
 		c.certRequested = true
 
 	case hsFinished:
-		if !complete {
-			c.fail("tls13: Finished too large")
-			return
-		}
 		if c.state != stateWaitEncrypted && c.state != stateWaitFinished {
 			c.fail("tls13: unexpected Finished")
 			return

@@ -14,16 +14,14 @@ import (
 )
 
 // processHandshakeMsg dispatches one fully reassembled handshake
-// message. Mirrors ClientConnT.processHandshakeMsg, but for the much
-// smaller set of message types a server ever receives.
-func (s *ServerConnT) processHandshakeMsg(hsType byte, body []byte, complete bool) {
+// message -- feedHandshake fails the connection outright, rather than
+// calling this, for one too large to reassemble. Mirrors
+// ClientConnT.processHandshakeMsg, but for the much smaller set of
+// message types a server ever receives.
+func (s *ServerConnT) processHandshakeMsg(hsType byte, body []byte) {
 	switch hsType {
 
 	case hsClientHello:
-		if !complete {
-			s.fail("tls13: ClientHello too large")
-			return
-		}
 		if s.state != serverStateWaitCH {
 			s.fail("tls13: unexpected ClientHello")
 			return
@@ -31,10 +29,6 @@ func (s *ServerConnT) processHandshakeMsg(hsType byte, body []byte, complete boo
 		s.handleClientHello(body)
 
 	case hsFinished:
-		if !complete {
-			s.fail("tls13: Finished too large")
-			return
-		}
 		if s.state != serverStateWaitFinished {
 			s.fail("tls13: unexpected Finished")
 			return
@@ -46,19 +40,11 @@ func (s *ServerConnT) processHandshakeMsg(hsType byte, body []byte, complete boo
 			s.fail("tls13: unexpected client certificate message")
 			return
 		}
-		if !complete {
-			s.fail("tls13: client certificate chain too large")
-			return
-		}
 		s.handleClientCertificate(body)
 
 	case hsCertificateVerify:
 		if s.state != serverStateWaitFinished {
 			s.fail("tls13: unexpected client certificate message")
-			return
-		}
-		if !complete {
-			s.fail("tls13: client CertificateVerify too large")
 			return
 		}
 		s.handleClientCertificateVerify(body)
@@ -142,7 +128,6 @@ func (s *ServerConnT) handleClientHello(body []byte) {
 
 	var peerKey []byte
 	gotVersion := false
-	alpnHTTP11 := false
 
 	for r.at+4 <= end {
 		extType := r.u16()
@@ -177,18 +162,6 @@ func (s *ServerConnT) handleClientHello(body []byte) {
 				r.at = kEnd
 			}
 			r.at = listEnd
-
-		case extALPN:
-			n := int(r.u16())
-			lEnd := r.at + n
-			for r.at+1 <= lEnd {
-				pl := int(r.u8())
-				proto := r.bytes(pl)
-				if proto != nil && string(proto) == "http/1.1" {
-					alpnHTTP11 = true
-				}
-			}
-			r.at = lEnd
 		}
 
 		r.at = next
@@ -273,7 +246,7 @@ func (s *ServerConnT) handleClientHello(body []byte) {
 	// -- EncryptedExtensions --
 	var eeBodyArr [maxHSMsg]byte
 	w2 := newWireWriter(eeBodyArr[:])
-	buildEncryptedExtensions(w2, alpnHTTP11)
+	buildEncryptedExtensions(w2)
 	if w2.over {
 		s.fail("tls13: EncryptedExtensions did not fit")
 		return
@@ -284,14 +257,7 @@ func (s *ServerConnT) handleClientHello(body []byte) {
 	}
 
 	// -- mTLS: always ask for a client certificate --
-	var crBodyArr [maxHSMsg]byte
-	w3 := newWireWriter(crBodyArr[:])
-	buildCertificateRequestMsg(w3)
-	if w3.over {
-		s.fail("tls13: CertificateRequest did not fit")
-		return
-	}
-	s.sendHandshake(hsCertificateRequest, w3.bytesWritten())
+	s.sendHandshake(hsCertificateRequest, certificateRequestMsg)
 	if s.Failed() {
 		return
 	}
@@ -463,9 +429,32 @@ func (s *ServerConnT) handleClientCertificateVerify(body []byte) {
 	s.peerCertVerified = true
 }
 
+// serverHelloSuffix is every byte of the ServerHello body after
+// legacy_session_id that never varies between connections: the one
+// cipher suite this server ever accepts, legacy_compression_method
+// (null), and the extensions supported_versions (TLS 1.3 only, a
+// single value here rather than the ClientHello's list) and key_share
+// up to but not including the 32-byte public key itself (which
+// varies, but is always exactly 32 bytes, so the lengths around it --
+// including the 2-byte extensions block length, 0x002e -- are still
+// constant). In a ServerHello, key_share is ONE KeyShareEntry
+// directly (group, length-prefixed key) with no enclosing list
+// length, unlike the ClientHello's -- matching exactly what
+// handleServerHello (the client's own parser) already expects.
+var serverHelloSuffix = []byte{
+	0x13, 0x03, // cipher_suite: TLS_CHACHA20_POLY1305_SHA256
+	0x00, // legacy_compression_method: null
+
+	0x00, 0x2e, // extensions: length 46
+
+	0x00, 0x2b, 0x00, 0x02, 0x03, 0x04, // supported_versions: TLS 1.3
+	0x00, 0x33, 0x00, 0x24, 0x00, 0x1d, 0x00, 0x20, // key_share: x25519, key length 32
+}
+
 // buildServerHello writes the ServerHello body. Mirrors
-// buildClientHello's shape; echoes the client's legacy_session_id and
-// the one cipher suite this server ever accepts.
+// buildClientHello's shape; echoes the client's legacy_session_id,
+// which (unlike everything after it) is the peer's choice, not ours,
+// so it can't be folded into serverHelloSuffix.
 func buildServerHello(s *ServerConnT, w *wireWriterT, serverRandom [32]byte, sessionID []byte) {
 	w.u16(0x0303) // legacy_version, always TLS 1.2 here
 	w.bytes(serverRandom[:])
@@ -473,71 +462,28 @@ func buildServerHello(s *ServerConnT, w *wireWriterT, serverRandom [32]byte, ses
 	w.u8(byte(len(sessionID)))
 	w.bytes(sessionID)
 
-	w.u16(suiteChaCha20)
-	w.u8(0) // legacy_compression_method: null
-
-	extAt := w.len16()
-
-	// supported_versions: a single value in a ServerHello, not a
-	// list, unlike the ClientHello's.
-	w.u16(extSupportedVersions)
-	at := w.len16()
-	w.u16(0x0304)
-	w.patch16(at)
-
-	// key_share: in a ServerHello this is ONE KeyShareEntry directly
-	// (group, length-prefixed key) with no enclosing list length,
-	// unlike the ClientHello's key_share -- matching exactly what
-	// handleServerHello (the client's own parser) already expects.
-	w.u16(extKeyShare)
-	at = w.len16()
-	w.u16(groupX25519)
-	k := w.len16()
-	w.bytes(s.pub[:])
-	w.patch16(k)
-	w.patch16(at)
-
-	w.patch16(extAt)
+	w.bytes(serverHelloSuffix)
+	w.bytes(s.pub[:]) // key_share's public key, the last bytes of the message
 }
 
-// buildEncryptedExtensions writes the EncryptedExtensions body: an
-// empty extensions list, unless the client offered ALPN with
-// "http/1.1", in which case that one protocol is echoed back. No
-// general ALPN negotiation beyond that.
-func buildEncryptedExtensions(w *wireWriterT, alpnHTTP11 bool) {
-	extAt := w.len16()
-
-	if alpnHTTP11 {
-		w.u16(extALPN)
-		at := w.len16()
-		l := w.len16()
-		w.u8(8)
-		w.string("http/1.1")
-		w.patch16(l)
-		w.patch16(at)
-	}
-
-	w.patch16(extAt)
+// buildEncryptedExtensions writes the EncryptedExtensions body: always
+// an empty extensions list. No ALPN (this server never speaks HTTP)
+// and nothing else this project negotiates belongs here.
+func buildEncryptedExtensions(w *wireWriterT) {
+	w.u16(0) // extensions: length 0
 }
 
-// buildCertificateRequestMsg writes a CertificateRequest body (RFC
-// 8446 section 4.3.2): empty certificate_request_context, one
-// signature_algorithms extension (mandatory) naming the one algorithm
-// this project can ever sign with -- ed25519 (0x0807). The client
-// doesn't need to parse this to know what to offer (it only ever has
-// an Ed25519 identity to offer anyway), so nothing on that side
-// parses it either.
-func buildCertificateRequestMsg(w *wireWriterT) {
-	w.u8(0) // certificate_request_context length 0
-
-	extAt := w.len16()
-	w.u16(extSignatureAlgorithms)
-	at := w.len16()
-	listAt := w.len16()
-	w.u16(0x0807) // ed25519
-	w.patch16(listAt)
-	w.patch16(at)
-	w.patch16(extAt)
+// certificateRequestMsg is the complete, constant CertificateRequest
+// body (RFC 8446 section 4.3.2): empty certificate_request_context,
+// one signature_algorithms extension (mandatory) naming the one
+// algorithm this project can ever sign with -- ed25519 (0x0807). The
+// client doesn't need to parse this to know what to offer (it only
+// ever has an Ed25519 identity to offer anyway), so nothing on that
+// side parses it either.
+var certificateRequestMsg = []byte{
+	0x00,       // certificate_request_context: length 0
+	0x00, 0x08, // extensions: length 8
+	0x00, 0x0d, 0x00, 0x04, 0x00, 0x02, 0x08, 0x07, // signature_algorithms: ed25519
 }
 
 var errCertificateTooLarge = errors.New("certificate message too large")

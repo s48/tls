@@ -38,13 +38,12 @@ import (
 	"tls13/crypto/sha256"
 )
 
-// dispatchHSFuncT handles one fully- (or, for an oversized skipped
-// message, never-) reassembled handshake message. Genuinely
-// role-specific (client and server dispatch completely different
-// message sets), so this still has to be passed in on each call to
-// feed; see ClientConnT.ProcessIncoming/ServerConnT.ProcessIncoming,
-// the only callers.
-type dispatchHSFuncT func(hsType byte, body []byte, complete bool)
+// dispatchHSFuncT handles one fully reassembled handshake message.
+// Genuinely role-specific (client and server dispatch completely
+// different message sets), so this still has to be passed in on each
+// call to feed; see ClientConnT.ProcessIncoming/
+// ServerConnT.ProcessIncoming, the only callers.
+type dispatchHSFuncT func(hsType byte, body []byte)
 
 // TlsStatusT is a connection's coarse lifecycle state: still
 // handshaking, established, closed, or failed. It is both
@@ -192,7 +191,6 @@ type connCoreT struct {
 	hsType      byte
 	hsNeed      int
 	hsAccum     int
-	hsSkipping  bool
 }
 
 func (core *connCoreT) Failed() bool      { return core.status == StatusFailed }
@@ -520,13 +518,16 @@ func (core *connCoreT) feedHandshake(p []byte, dispatchHS dispatchHSFuncT) {
 			core.hsInBody = true
 
 			core.hsBody.Reset()
-			core.hsSkipping = core.hsBody.Cap() < core.hsNeed
+			if core.hsBody.Cap() < core.hsNeed {
+				core.fail("tls13: handshake message too large")
+				return
+			}
 
 			core.nHSMsgs++
 			core.lastHSType = core.hsType
 
 			if core.hsNeed == 0 {
-				dispatchHS(core.hsType, nil, true)
+				dispatchHS(core.hsType, nil)
 				core.hsInBody = false
 			}
 
@@ -539,24 +540,13 @@ func (core *connCoreT) feedHandshake(p []byte, dispatchHS dispatchHSFuncT) {
 		}
 
 		core.transcript.Write(p[:take])
-
-		if !core.hsSkipping {
-			_, err := core.hsBody.Write(p[:take])
-			if err != nil {
-				core.fail("tls13: handshake message too large")
-				return
-			}
-		}
+		core.hsBody.Write(p[:take]) // can't fail: hsNeed already checked against Cap()
 
 		core.hsAccum += take
 		p = p[take:]
 
 		if core.hsAccum == core.hsNeed {
-			var body []byte
-			if !core.hsSkipping {
-				body = core.hsBody.Bytes()
-			}
-			dispatchHS(core.hsType, body, !core.hsSkipping)
+			dispatchHS(core.hsType, core.hsBody.Bytes())
 			core.hsInBody = false
 			core.hsAccum = 0
 		}

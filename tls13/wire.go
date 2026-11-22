@@ -100,10 +100,8 @@ func (r *wireReaderT) bytes(n int) []byte {
 // -- shared wire constants (extensions, groups, suites) --------------
 
 const (
-	extServerName          = 0
 	extSupportedGroups     = 10
 	extSignatureAlgorithms = 13
-	extALPN                = 16
 	extSupportedVersions   = 43
 	extKeyShare            = 51
 
