@@ -386,10 +386,8 @@ func (core *ConnT) handleClientCertificate(body []byte) {
 	// reset and reused -- so it's copied out into its own small,
 	// owned peerKeyT (see that type's own comment).
 	core.peerKey = peerKeyT{
-		alg:         leaf.KeyAlg,
-		rsaModulus:  append([]byte(nil), leaf.RSAModulus...),
-		rsaExponent: append([]byte(nil), leaf.RSAExponent...),
-		ecPoint:     append([]byte(nil), leaf.ECPoint...),
+		alg:     leaf.KeyAlg,
+		ecPoint: append([]byte(nil), leaf.ECPoint...),
 	}
 	core.havePeerLeaf = true
 

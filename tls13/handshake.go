@@ -7,7 +7,6 @@ import (
 	"tls13/crypto/curve25519"
 	"tls13/crypto/ecdsa"
 	"tls13/crypto/ed25519"
-	"tls13/crypto/rsa"
 	"tls13/crypto/sha256"
 	"tls13/crypto/sha384"
 	"tls13/internal/x509"
@@ -328,10 +327,8 @@ func (core *ConnT) handleCertificate(body []byte) {
 	// reset and reused -- so it's copied out into its own small,
 	// owned peerKeyT (see that type's own comment).
 	core.peerKey = peerKeyT{
-		alg:         leaf.KeyAlg,
-		rsaModulus:  append([]byte(nil), leaf.RSAModulus...),
-		rsaExponent: append([]byte(nil), leaf.RSAExponent...),
-		ecPoint:     append([]byte(nil), leaf.ECPoint...),
+		alg:     leaf.KeyAlg,
+		ecPoint: append([]byte(nil), leaf.ECPoint...),
 	}
 	core.havePeerLeaf = true
 
@@ -372,14 +369,13 @@ func certificateVerifyPreamble(transcriptHash []byte, context string) []byte {
 
 // peerKeyT is the public key material verifyCertificateVerify needs
 // out of the peer's leaf -- nothing else. A small, explicit copy
-// (rsaModulus/rsaExponent/ecPoint are at most a few hundred bytes),
-// kept because it has to outlive the Certificate message's own
-// reassembly-buffer lifetime -- see handleCertificate's own comment
-// on why the rest of the parsed leaf doesn't need to.
+// (ecPoint is at most a few hundred bytes), kept because it has to
+// outlive the Certificate message's own reassembly-buffer lifetime --
+// see handleCertificate's own comment on why the rest of the parsed
+// leaf doesn't need to.
 type peerKeyT struct {
-	alg                     x509.KeyAlgT
-	rsaModulus, rsaExponent []byte
-	ecPoint                 []byte
+	alg     x509.KeyAlgT
+	ecPoint []byte
 }
 
 // verifyCertificateVerify checks a CertificateVerify message body
@@ -403,14 +399,6 @@ func verifyCertificateVerify(key peerKeyT, preamble []byte, body []byte) error {
 	hash := sha256.Sum256(preamble)
 
 	switch alg {
-
-	case 0x0804: // rsa_pss_rsae_sha256
-		if key.alg != x509.KeyRSA {
-			return errors.New("signature algorithm does not match the key")
-		}
-		if !rsa.VerifyPSSSHA256(key.rsaModulus, key.rsaExponent, sig, hash) {
-			return errors.New("the peer did not prove it holds its own key")
-		}
 
 	case 0x0403: // ecdsa_secp256r1_sha256
 		if key.alg != x509.KeyECP256 || len(key.ecPoint) != 65 {
@@ -450,9 +438,6 @@ func verifyCertificateVerify(key peerKeyT, preamble []byte, body []byte) error {
 			return errors.New("the peer did not prove it holds its own key")
 		}
 
-	// PKCS#1 v1.5 is NOT accepted here, even though certificates use
-	// it constantly. TLS 1.3 forbids it for handshake signatures
-	// (RFC 8446 section 4.4.3).
 	default:
 		return errors.New("unsupported CertificateVerify algorithm")
 	}

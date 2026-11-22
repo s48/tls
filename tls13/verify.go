@@ -10,8 +10,8 @@
 //     certificate whose issuer the root store recognizes.
 //
 // What is deliberately not checked (same as the C): no revocation, no
-// name/policy constraints, no chain reordering or path building, no
-// SHA-384/512 RSA signatures (recognized, reported as unsupported).
+// name/policy constraints, no chain reordering or path building. RSA
+// signatures are not supported at all.
 //
 // Unlike the C, there is no per-host verification-result cache: that
 // existed only to amortize signature checks that cost tens of seconds
@@ -23,7 +23,6 @@ import (
 
 	"tls13/crypto/ecdsa"
 	"tls13/crypto/ed25519"
-	"tls13/crypto/rsa"
 	"tls13/crypto/sha256"
 	"tls13/crypto/sha384"
 	"tls13/internal/x509"
@@ -215,7 +214,7 @@ func caUsable(c *x509.CertificateT, depthBelow int) error {
 func signatureOK(child, parent *x509.CertificateT) error {
 	var hash []byte
 	switch child.SigAlg {
-	case x509.SigRSAPKCS1SHA384, x509.SigECDSASHA384:
+	case x509.SigECDSASHA384:
 		h := sha384.Sum384(child.TBS)
 		hash = h[:]
 	case x509.SigEd25519:
@@ -226,24 +225,6 @@ func signatureOK(child, parent *x509.CertificateT) error {
 	}
 
 	switch child.SigAlg {
-
-	case x509.SigRSAPKCS1SHA256:
-		if parent.KeyAlg != x509.KeyRSA {
-			return errors.New("certificate signed with RSA but issuer key is not RSA")
-		}
-		if !rsa.VerifyPKCS1SHA256(parent.RSAModulus, parent.RSAExponent, child.Signature, [32]byte(hash)) {
-			return errors.New("a signature in the chain is invalid")
-		}
-		return nil
-
-	case x509.SigRSAPSSSHA256:
-		if parent.KeyAlg != x509.KeyRSA {
-			return errors.New("certificate signed with RSA but issuer key is not RSA")
-		}
-		if !rsa.VerifyPSSSHA256(parent.RSAModulus, parent.RSAExponent, child.Signature, [32]byte(hash)) {
-			return errors.New("a signature in the chain is invalid")
-		}
-		return nil
 
 	case x509.SigECDSASHA256, x509.SigECDSASHA384:
 		var curve ecdsa.CurveT
@@ -266,15 +247,6 @@ func signatureOK(child, parent *x509.CertificateT) error {
 		}
 		return nil
 
-	case x509.SigRSAPKCS1SHA384:
-		if parent.KeyAlg != x509.KeyRSA {
-			return errors.New("certificate signed with RSA but issuer key is not RSA")
-		}
-		if !rsa.VerifyPKCS1SHA384(parent.RSAModulus, parent.RSAExponent, child.Signature, [48]byte(hash)) {
-			return errors.New("a signature in the chain is invalid")
-		}
-		return nil
-
 	case x509.SigEd25519:
 		if parent.KeyAlg != x509.KeyEd25519 || len(parent.ECPoint) != 32 {
 			return errors.New("certificate signed with Ed25519 but issuer key is not Ed25519")
@@ -283,12 +255,6 @@ func signatureOK(child, parent *x509.CertificateT) error {
 			return errors.New("a signature in the chain is invalid")
 		}
 		return nil
-
-	// Recognized and not supported. Reported as such rather than as
-	// a generic failure, because naming the algorithm is actionable
-	// where "signature invalid" is not.
-	case x509.SigRSAPKCS1SHA512:
-		return errors.New("chain uses an RSA/SHA-512 signature, which this build cannot check")
 
 	default:
 		return errors.New("unknown signature algorithm")

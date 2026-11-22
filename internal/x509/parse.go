@@ -39,7 +39,6 @@ type KeyAlgT int
 
 const (
 	KeyUnknown KeyAlgT = iota
-	KeyRSA
 	KeyECP256
 	KeyECP384
 	KeyEd25519 // ECPoint holds the 32-byte public key
@@ -50,30 +49,18 @@ type SigAlgT int
 
 const (
 	SigUnknown SigAlgT = iota
-	SigRSAPKCS1SHA256
-	SigRSAPSSSHA256
 	SigECDSASHA256
-	// SHA-384 and SHA-512 variants appear on real chains and are
-	// recognised so an unsupported-but-known algorithm can be reported
-	// as such rather than as a parse failure.
-	SigRSAPKCS1SHA384
-	SigRSAPKCS1SHA512
+	// SHA-384 appears on real chains and is recognised so an
+	// unsupported-but-known algorithm can be reported as such rather
+	// than as a parse failure.
 	SigECDSASHA384
 	SigEd25519
 )
 
 func (a SigAlgT) String() string {
 	switch a {
-	case SigRSAPKCS1SHA256:
-		return "RSA-PKCS1-SHA256"
-	case SigRSAPSSSHA256:
-		return "RSA-PSS-SHA256"
 	case SigECDSASHA256:
 		return "ECDSA-SHA256"
-	case SigRSAPKCS1SHA384:
-		return "RSA-PKCS1-SHA384"
-	case SigRSAPKCS1SHA512:
-		return "RSA-PKCS1-SHA512"
 	case SigECDSASHA384:
 		return "ECDSA-SHA384"
 	case SigEd25519:
@@ -104,11 +91,6 @@ type CertificateT struct {
 	KeyAlg  KeyAlgT
 	SPKI    []byte // whole SubjectPublicKeyInfo, encoded
 	KeyBits []byte // the BIT STRING payload
-
-	// For RSA: modulus and exponent, unwrapped from the RSAPublicKey
-	// SEQUENCE, with any DER sign-padding zero removed.
-	RSAModulus  []byte
-	RSAExponent []byte
 
 	// The uncompressed public point, beginning 0x04 (65 bytes for
 	// P-256, 97 for P-384), or the raw 32-byte Ed25519 key.
@@ -356,8 +338,8 @@ func parseExtensions(c *CertificateT, exts []byte) error {
 	return nil
 }
 
-// parseSPKI parses a SubjectPublicKeyInfo for RSA, EC (P-256/P-384),
-// or Ed25519 keys.
+// parseSPKI parses a SubjectPublicKeyInfo for EC (P-256/P-384) or
+// Ed25519 keys.
 func parseSPKI(c *CertificateT, spki []byte) error {
 	spkiFields, err := ParseTLVs(spki, TagSequence, TagBitString)
 	if err != nil {
@@ -378,38 +360,6 @@ func parseSPKI(c *CertificateT, spki []byte) error {
 	c.KeyBits = payload
 
 	switch {
-	case OIDIs(oid, oidRSAEncryption):
-		c.KeyAlg = KeyRSA
-
-		rsaSeq, err := ParseTLVs(payload, TagSequence)
-		if err != nil {
-			return errors.New("malformed RSA public key")
-		}
-		rsaFields, err := ParseTLVs(rsaSeq[0].Body, TagInteger, TagInteger)
-		if err != nil {
-			return errors.New("malformed RSA public key")
-		}
-		n, e := rsaFields[0].Body, rsaFields[1].Body
-
-		// DER pads a positive integer whose top bit is set with a
-		// leading zero. Left in, every modulus is one byte longer
-		// than the key size and modular arithmetic on it is wrong.
-		if 1 < len(n) && n[0] == 0 {
-			n = n[1:]
-		}
-		if 1 < len(e) && e[0] == 0 {
-			e = e[1:]
-		}
-
-		if len(n) < 128 {
-			// 1024-bit RSA has been off the public web for a decade
-			// and is within reach of a determined attacker.
-			return errors.New("RSA key is too small")
-		}
-
-		c.RSAModulus = n
-		c.RSAExponent = e
-
 	case OIDIs(oid, oidECPublicKey):
 		if len(algFields) < 2 || algFields[1].Tag != TagOID {
 			return errors.New("EC key without a named curve")
@@ -457,11 +407,7 @@ var sigAlgOids = []struct {
 	alg SigAlgT
 	oid []byte
 }{
-	{SigRSAPKCS1SHA256, oidRSAPKCS1SHA256},
 	{SigECDSASHA256, oidECDSASHA256},
-	{SigRSAPSSSHA256, oidRSAPSSSHA256},
-	{SigRSAPKCS1SHA384, oidRSAPKCS1SHA384},
-	{SigRSAPKCS1SHA512, oidRSAPKCS1SHA512},
 	{SigECDSASHA384, oidECDSASHA384},
 	{SigEd25519, oidEd25519},
 }

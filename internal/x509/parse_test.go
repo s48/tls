@@ -24,21 +24,20 @@ func TestPlainLeaf(t *testing.T) {
 	if c.Version != 3 {
 		t.Errorf("Version = %d, want 3", c.Version)
 	}
-	if c.KeyAlg != KeyRSA {
-		t.Errorf("KeyAlg = %v, want KeyRSA", c.KeyAlg)
+	if c.KeyAlg != KeyECP256 {
+		t.Errorf("KeyAlg = %v, want KeyECP256", c.KeyAlg)
 	}
-	if len(c.RSAModulus) != 256 {
-		t.Errorf("len(RSAModulus) = %d, want 256 (2048-bit, sign padding removed)", len(c.RSAModulus))
+	if len(c.ECPoint) != 65 || c.ECPoint[0] != 0x04 {
+		t.Errorf("ECPoint = %d bytes, prefix %#x, want 65 bytes prefix 0x04", len(c.ECPoint), c.ECPoint[0])
 	}
-	n := len(c.RSAExponent)
-	if n < 1 || 4 < n {
-		t.Errorf("len(RSAExponent) = %d, want 1..4", n)
+	if c.SigAlg != SigECDSASHA256 {
+		t.Errorf("SigAlg = %v, want SigECDSASHA256", c.SigAlg)
 	}
-	if c.SigAlg != SigRSAPKCS1SHA256 {
-		t.Errorf("SigAlg = %v, want SigRSAPKCS1SHA256", c.SigAlg)
-	}
-	if len(c.Signature) != 256 {
-		t.Errorf("len(Signature) = %d, want 256 (one modulus wide)", len(c.Signature))
+	// A P-256 ECDSA signature is a DER SEQUENCE of two INTEGERs, so its
+	// length varies by a byte or two depending on whether r/s need a
+	// sign-padding byte -- unlike RSA, there is no single fixed width.
+	if n := len(c.Signature); n < 68 || 72 < n {
+		t.Errorf("len(Signature) = %d, want 68..72 (DER-encoded P-256 ECDSA signature)", n)
 	}
 	if !c.HasSAN {
 		t.Error("HasSAN = false, want true")
@@ -248,25 +247,25 @@ func TestUnknownNonCriticalExtensionSkipped(t *testing.T) {
 }
 
 // TestInnerOuterSigAlgMismatch flips the outer signatureAlgorithm's
-// OID (RSA-PKCS1-SHA256 -> RSA-PKCS1-SHA384, a single-byte change at
-// the end of the OID, so the DER length is unaffected) and confirms
-// Parse refuses the certificate, closing the signature-downgrade
-// bypass RFC 5280 4.1.1.2 warns about.
+// OID (ECDSA-SHA256 -> ECDSA-SHA384, a single-byte change at the end
+// of the OID, so the DER length is unaffected) and confirms Parse
+// refuses the certificate, closing the signature-downgrade bypass
+// RFC 5280 4.1.1.2 warns about.
 func TestInnerOuterSigAlgMismatch(t *testing.T) {
 	orig := loadFixture(t, "plain.der")
 
-	// oid_rsa_pkcs1_sha256's encoded TLV: 06 09 2A 86 48 86 F7 0D 01 01 0B.
-	// It appears twice in a plain RSA-SHA256 certificate: once as the
+	// oid_ecdsa_with_sha256's encoded TLV: 06 08 2A 86 48 CE 3D 04 03 02.
+	// It appears twice in an ECDSA-SHA256 certificate: once as the
 	// inner (tbsCertificate) signature algorithm, once as the outer
 	// one. The outer occurrence is the last one in the byte stream.
-	needle := []byte{0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B}
+	needle := []byte{0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02}
 	last := bytes.LastIndex(orig, needle)
 	if last < 0 {
-		t.Fatal("could not find the outer RSA-PKCS1-SHA256 OID in plain.der")
+		t.Fatal("could not find the outer ECDSA-SHA256 OID in plain.der")
 	}
 
 	mutated := append([]byte(nil), orig...)
-	mutated[last+len(needle)-1] = 0x0C // -> rsaWithSha384, still a recognized OID
+	mutated[last+len(needle)-1] = 0x03 // -> ecdsa-with-SHA384, still a recognized OID
 
 	_, err := Parse(mutated)
 	if err == nil {

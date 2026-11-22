@@ -10,9 +10,9 @@ import (
 	"tls13/internal/x509"
 )
 
-// load reads one DER certificate from testdata/chain/<name>.der — the
-// real OpenSSL-issued corpus from zeitlos's tests/chain/, copied
-// byte-for-byte, not regenerated.
+// load reads one DER certificate from testdata/chain/<name>.der —
+// real OpenSSL-issued certificates, exercising this package's parser
+// and verifier against output it did not generate itself.
 func load(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "chain", name+".der"))
@@ -65,7 +65,7 @@ func TestValidChains(t *testing.T) {
 
 	err := VerifyChain([][]byte{leafr, interr}, "example.test", now, roots)
 	if err != nil {
-		t.Errorf("RSA chain should verify: %v", err)
+		t.Errorf("ECDSA chain with an intermediate should verify: %v", err)
 	}
 	err = VerifyChain([][]byte{leafr, interr}, "www.example.test", now, roots)
 	if err != nil {
@@ -213,17 +213,6 @@ func TestP384Chain(t *testing.T) {
 	err = VerifyChain([][]byte{tampered, int384}, "ecc.example.test", now, roots)
 	if err == nil {
 		t.Error("P-384 chain accepted a tampered certificate")
-	}
-}
-
-func TestRSASHA384Chain(t *testing.T) {
-	leaf, root := load(t, "leaf384r"), load(t, "root384r")
-	now := pickNow(t, leaf)
-	roots := rootStore(root)
-
-	err := VerifyChain([][]byte{leaf}, "rsa384.example.test", now, roots)
-	if err != nil {
-		t.Errorf("RSA/SHA-384 chain should verify: %v", err)
 	}
 }
 
