@@ -71,6 +71,13 @@ This is markedly slower than even the `math/big` naive version was
 accepted, same as the `math/big`-vs-fast_crypto tradeoff above, just
 one step further in the same direction.
 
+## Workflow
+
+Never run `git commit` (or anything else that creates a commit) unless
+the user has reviewed the change and explicitly asked for it to be
+committed in that same request. Finishing an edit, or the user saying
+something was done correctly, is not a request to commit it.
+
 ## Code style
 
 - Write comparisons with `<` or `<=`, never `>` or `>=`. Swap the
