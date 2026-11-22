@@ -1,8 +1,9 @@
 package tls13_test
 
-// Tests this repo's own server (ServerConnT) against this repo's own
-// client (ClientConnT) -- the inverse of conn_test.go, which tests this
-// repo's client against a reference crypto/tls server. dialClient,
+// Tests this repo's own server (a server-role ConnT) against this
+// repo's own client (a client-role ConnT) -- the inverse of
+// conn_test.go, which tests this repo's client against a reference
+// crypto/tls server. dialClient,
 // pumpClient, and pumpUntil are defined in conn_test.go and reused
 // here unchanged, since both files are the same package.
 
@@ -35,7 +36,7 @@ func newSelfSignedIdentity(t *testing.T) (certDER [][]byte, seed [32]byte, leaf 
 	return [][]byte{id.CertDER}, id.Seed, leaf
 }
 
-// serveEchoOnce runs one ServerConnT to completion over raw, reading
+// serveEchoOnce runs one server-role ConnT to completion over raw, reading
 // in chunkSize-sized pieces (0 means a generous default): handshake,
 // then read one application-data message and echo it back prefixed
 // with "echo:". mTLS is mandatory, so clientFindRoot (SetClientVerify's
@@ -93,7 +94,7 @@ func serveEchoOnce(t *testing.T, raw net.Conn, certDER [][]byte, seed [32]byte, 
 	return nil
 }
 
-// listenAndServeOurServer starts a one-shot ServerConnT on an
+// listenAndServeOurServer starts a one-shot server-role ConnT on an
 // ephemeral localhost port, echoing one message (see serveEchoOnce).
 // Returns the address, a WaitGroup the caller should Wait on, and a
 // channel that receives the server's final error (nil on success)
@@ -205,8 +206,8 @@ func TestServerHandshakeSmallChunks(t *testing.T) {
 
 // buildRawClientHello hand-builds a minimal, otherwise-valid
 // ClientHello record (TLS record header + handshake header + body)
-// with one aspect deliberately wrong, to exercise
-// ServerConnT.handleClientHello's rejection paths directly. This
+// with one aspect deliberately wrong, to exercise a server-role
+// ConnT's handleClientHello's rejection paths directly. This
 // package (tls13_test) has no access to tls13's own unexported
 // builders/constants, so the bytes are constructed from the public
 // wire format directly rather than by calling into the package.
@@ -273,9 +274,9 @@ func TestServerRejectsMalformedClientHello(t *testing.T) {
 
 // TestServerAnswersCloseNotifyBeforeClosing confirms the server
 // replies with its own close_notify upon receiving the client's,
-// before transitioning to closed -- the same discipline ClientConnT already
-// follows, now checked from the server's side. Checked by watching
-// the raw wire from the client's vantage point (did anything at all
+// before transitioning to closed -- the same discipline a client-role
+// ConnT already follows, now checked from the server's side. Checked
+// by watching the raw wire from the client's vantage point (did anything at all
 // come back after we sent close_notify) rather than by instrumenting
 // the server's own send count: the client's Finished and its
 // close_notify can arrive close enough together that a single Feed
@@ -350,8 +351,8 @@ func TestMTLSClientCertNotTrusted(t *testing.T) {
 
 // TestServerFailsWithoutClientVerifyConfigured confirms the server
 // refuses a real ClientHello outright if SetClientVerify was never
-// called -- mTLS is mandatory, the same way ClientConnT.Start
-// refuses without SetVerify/SetClientCert (conn_test.go's own
+// called -- mTLS is mandatory, the same way Start on a client-role
+// ConnT refuses without SetVerify/SetClientCert (conn_test.go's own
 // TestStartRefusesWithoutAuthConfigured).
 func TestServerFailsWithoutClientVerifyConfigured(t *testing.T) {
 	certDER, seed, leaf := newSelfSignedIdentity(t)

@@ -77,7 +77,7 @@ one step further in the same direction.
   operands instead of the operator: `a > b` becomes `b < a`, `a >= b`
   becomes `b <= a`. Applies everywhere — production and test code.
   Does not apply to `>>`/`>>=` (bit shifts), which aren't comparisons.
-- Every declared type name ends in a capital `T` (`ClientConnT`,
+- Every declared type name ends in a capital `T` (`ConnT`,
   `bufferT`, `connStateT`), including unexported and test-only types.
   Applies everywhere — production and test code. Does not apply to a
   type from outside this module (stdlib or otherwise), to a struct

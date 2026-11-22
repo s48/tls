@@ -2,7 +2,7 @@
 // certificate and key from disk, listens, and answers every
 // connection's application data with one fixed HTTP/1.1 response. It
 // is fresh code -- not a port of anything in zeitlos, which has no
-// server -- wiring the tls13 package's ServerConnT to real net.Conns.
+// server -- wiring a server-role tls13.ConnT to real net.Conns.
 //
 // mTLS is mandatory: every client must present a certificate this
 // server verifies against -ca. Run `go run ./cmd/gencerts` first to
@@ -124,7 +124,7 @@ func serve(raw net.Conn, certDER []byte, seed [32]byte, clientCAs *rootstore.Sto
 				return
 			}
 			// Established() AND peerAuthOk gate Send/inbound data
-			// inside the package itself (see connCoreT.Send's own
+			// inside the package itself (see ConnT.Send's own
 			// comment for why that pair is never collapsed into
 			// one flag); checking Status() == StatusEstablished
 			// here too, before trusting appData at all, is this

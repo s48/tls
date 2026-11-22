@@ -38,10 +38,10 @@ type bufferT interface {
 var errBufferFull = errors.New("tls13: buffer full")
 
 // fixedBufT is the only implementation of bufferT: a view over a
-// fixed-size array supplied by its owner. connCoreT embeds one
-// backing array per buffer it needs (record body, handshake-message
-// body) and wraps each in a fixedBufT once at construction -- the
-// array itself never moves or grows for the connection's lifetime.
+// fixed-size array supplied by its owner. ConnT holds one backing
+// array per buffer it needs (record body, handshake-message body)
+// and wraps each in a fixedBufT once at construction -- the array
+// itself never moves or grows for the connection's lifetime.
 type fixedBufT struct {
 	data []byte // fixed length for the life of this buffer
 	n    int

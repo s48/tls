@@ -25,19 +25,19 @@ var hrrRandom = [32]byte{
 	0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C,
 }
 
-// processHandshakeMsg dispatches one fully reassembled handshake
-// message -- feedHandshake fails the connection outright, rather than
-// calling this, for one too large to reassemble. Ported from
-// process_handshake_msg.
-func (c *ClientConnT) processHandshakeMsg(hsType byte, body []byte) {
+// processClientHandshakeMsg dispatches one fully reassembled
+// handshake message arriving at a client-role ConnT -- feedHandshake
+// fails the connection outright, rather than calling this, for one
+// too large to reassemble. Ported from process_handshake_msg.
+func (core *ConnT) processClientHandshakeMsg(hsType byte, body []byte) {
 	switch hsType {
 
 	case hsServerHello:
-		if c.state != stateWaitSH {
-			c.fail("tls13: unexpected ServerHello")
+		if core.state != stateWaitSH {
+			core.fail("tls13: unexpected ServerHello")
 			return
 		}
-		c.handleServerHello(body)
+		core.handleServerHello(body)
 
 	case hsEncryptedExtensions:
 		// Nothing here is acted on: a server that selected ALPN would
@@ -45,10 +45,10 @@ func (c *ClientConnT) processHandshakeMsg(hsType byte, body []byte) {
 		// no content negotiation to react to.
 
 	case hsCertificate:
-		c.handleCertificate(body)
+		core.handleCertificate(body)
 
 	case hsCertificateVerify:
-		c.handleCertificateVerify(body)
+		core.handleCertificateVerify(body)
 
 	case hsCertificateRequest:
 		// Answered with our own Certificate (mTLS is mandatory) but
@@ -56,22 +56,22 @@ func (c *ClientConnT) processHandshakeMsg(hsType byte, body []byte) {
 		// server's Finished, in the client's flight, encrypted under
 		// the client handshake key, and in the transcript after
 		// everything the server sent; see handleServerFinished.
-		if c.state == stateEstablished {
-			c.fail("tls13: unexpected post-handshake CertificateRequest")
+		if core.state == stateEstablished {
+			core.fail("tls13: unexpected post-handshake CertificateRequest")
 			return
 		}
 		if len(body) < 1 || body[0] != 0 {
-			c.fail("tls13: bad CertificateRequest")
+			core.fail("tls13: bad CertificateRequest")
 			return
 		}
-		c.certRequested = true
+		core.certRequested = true
 
 	case hsFinished:
-		if c.state != stateWaitEncrypted && c.state != stateWaitFinished {
-			c.fail("tls13: unexpected Finished")
+		if core.state != stateWaitEncrypted {
+			core.fail("tls13: unexpected Finished")
 			return
 		}
-		c.handleServerFinished(body)
+		core.handleServerFinished(body)
 
 	case hsNewSessionTicket:
 		// Arrives after the handshake and is ignored: there is no
@@ -82,19 +82,19 @@ func (c *ClientConnT) processHandshakeMsg(hsType byte, body []byte) {
 		// Handled rather than ignored. A server that sends one has
 		// already switched its own keys, so ignoring it means
 		// every subsequent record fails to decrypt.
-		if c.state != stateEstablished {
-			c.fail("tls13: early KeyUpdate")
+		if core.state != stateEstablished {
+			core.fail("tls13: early KeyUpdate")
 			return
 		}
-		UpdateTrafficSecret(&c.serverAPSecret)
-		c.rxKey, c.rxIV = TrafficKeys(c.serverAPSecret)
-		c.rxSeq = 0
+		UpdateTrafficSecret(&core.serverAPSecret)
+		core.rxKey, core.rxIV = TrafficKeys(core.serverAPSecret)
+		core.rxSeq = 0
 		// request_update == 1 asks us to rekey our side too.
 		if 1 <= len(body) && body[0] == 1 {
-			c.sendHandshake(hsKeyUpdate, []byte{0})
-			UpdateTrafficSecret(&c.clientAPSecret)
-			c.txKey, c.txIV = TrafficKeys(c.clientAPSecret)
-			c.txSeq = 0
+			core.sendHandshake(hsKeyUpdate, []byte{0})
+			UpdateTrafficSecret(&core.clientAPSecret)
+			core.txKey, core.txIV = TrafficKeys(core.clientAPSecret)
+			core.txSeq = 0
 		}
 
 	default:
@@ -106,8 +106,8 @@ func (c *ClientConnT) processHandshakeMsg(hsType byte, body []byte) {
 
 // allZero reports whether every byte of b is zero -- an X25519 shared
 // secret is all-zero exactly when the peer's public key is in the
-// small subgroup, which both handleServerHello and
-// ServerConnT.handleClientHello must reject.
+// small subgroup, which both handleServerHello and the server-role
+// handleClientHello (serverhandshake.go) must reject.
 func allZero(b []byte) bool {
 	for _, x := range b {
 		if x != 0 {
@@ -118,12 +118,12 @@ func allZero(b []byte) bool {
 }
 
 // handleServerHello ported from tls.c's handle_server_hello.
-func (c *ClientConnT) handleServerHello(msg []byte) {
+func (core *ConnT) handleServerHello(msg []byte) {
 	r := newWireReader(msg)
 	r.u16() // legacy_version
 	random := r.bytes(32)
 	if r.over {
-		c.fail("tls13: truncated ServerHello")
+		core.fail("tls13: truncated ServerHello")
 		return
 	}
 
@@ -131,7 +131,7 @@ func (c *ClientConnT) handleServerHello(msg []byte) {
 		// Only happens if the server rejects every group offered,
 		// and x25519 is universal. Named explicitly so the failure
 		// is not a mystery if it ever does.
-		c.fail("tls13: server asked for a different key exchange group")
+		core.fail("tls13: server asked for a different key exchange group")
 		return
 	}
 
@@ -142,19 +142,19 @@ func (c *ClientConnT) handleServerHello(msg []byte) {
 	r.u8() // legacy_compression_method
 
 	if r.over {
-		c.fail("tls13: truncated ServerHello")
+		core.fail("tls13: truncated ServerHello")
 		return
 	}
 
 	if suite != suiteChaCha20 {
-		c.fail("tls13: server chose a cipher suite we did not offer")
+		core.fail("tls13: server chose a cipher suite we did not offer")
 		return
 	}
 
 	extTotal := int(r.u16())
 	end := r.at + extTotal
 	if len(msg) < end {
-		c.fail("tls13: bad ServerHello extensions")
+		core.fail("tls13: bad ServerHello extensions")
 		return
 	}
 
@@ -166,14 +166,14 @@ func (c *ClientConnT) handleServerHello(msg []byte) {
 		extLen := int(r.u16())
 		next := r.at + extLen
 		if end < next {
-			c.fail("tls13: bad extension length")
+			core.fail("tls13: bad extension length")
 			return
 		}
 
 		switch extType {
 		case extSupportedVersions:
 			if r.u16() != 0x0304 {
-				c.fail("tls13: server did not select TLS 1.3")
+				core.fail("tls13: server did not select TLS 1.3")
 				return
 			}
 			gotVersion = true
@@ -181,7 +181,7 @@ func (c *ClientConnT) handleServerHello(msg []byte) {
 			group := r.u16()
 			klen := int(r.u16())
 			if group != groupX25519 || klen != 32 {
-				c.fail("tls13: server key share is not x25519")
+				core.fail("tls13: server key share is not x25519")
 				return
 			}
 			peer = r.bytes(32)
@@ -194,43 +194,43 @@ func (c *ClientConnT) handleServerHello(msg []byte) {
 	// is not a downgrade to accept quietly: everything below
 	// depends on 1.3 framing.
 	if !gotVersion {
-		c.fail("tls13: server did not select TLS 1.3")
+		core.fail("tls13: server did not select TLS 1.3")
 		return
 	}
 	if peer == nil {
-		c.fail("tls13: server sent no key share")
+		core.fail("tls13: server sent no key share")
 		return
 	}
 
 	var peerArr [32]byte
 	copy(peerArr[:], peer)
-	shared := curve25519.X25519(c.priv, peerArr)
+	shared := curve25519.X25519(core.priv, peerArr)
 
 	// An all-zero shared secret means a peer public key in the small
 	// subgroup.
 	if allZero(shared[:]) {
-		c.fail("tls13: bad server key share")
+		core.fail("tls13: bad server key share")
 		return
 	}
 
 	early := EarlySecret()
-	c.handshakeSecret = HandshakeSecret(early, shared)
+	core.handshakeSecret = HandshakeSecret(early, shared)
 
 	// The transcript hash is taken as a SNAPSHOT: the running
 	// transcript has to keep accumulating for the messages still to
 	// come.
-	snapshot := c.transcript
+	snapshot := core.transcript
 	var th [32]byte
 	copy(th[:], snapshot.Sum(nil))
 
-	c.clientHSSecret = DeriveSecret(c.handshakeSecret, "c hs traffic", th)
-	c.serverHSSecret = DeriveSecret(c.handshakeSecret, "s hs traffic", th)
+	core.clientHSSecret = DeriveSecret(core.handshakeSecret, "c hs traffic", th)
+	core.serverHSSecret = DeriveSecret(core.handshakeSecret, "s hs traffic", th)
 
-	c.rxKey, c.rxIV = TrafficKeys(c.serverHSSecret)
-	c.rxSeq = 0
-	c.rxEncrypted = true
+	core.rxKey, core.rxIV = TrafficKeys(core.serverHSSecret)
+	core.rxSeq = 0
+	core.rxEncrypted = true
 
-	c.state = stateWaitEncrypted
+	core.state = stateWaitEncrypted
 }
 
 // parseCertificateList parses a Certificate message's body (RFC 8446
@@ -306,22 +306,22 @@ func parseCertificateList(body []byte) ([][]byte, error) {
 // give it back up, by stopping us from ever sending our flight at
 // all. See handleServerFinished for where peerChainErr is finally
 // acted on.
-func (c *ClientConnT) handleCertificate(body []byte) {
+func (core *ConnT) handleCertificate(body []byte) {
 	chain, err := parseCertificateList(body)
 	if err != nil {
-		c.fail("tls13: " + err.Error())
+		core.fail("tls13: " + err.Error())
 		return
 	}
 	if len(chain) == 0 {
-		c.fail("tls13: server sent an empty chain")
+		core.fail("tls13: server sent an empty chain")
 		return
 	}
 
-	c.peerChainErr = VerifyChain(chain, c.host, c.peerVerifyNow, c.peerFindRoot)
+	core.peerChainErr = VerifyChain(chain, core.host, core.peerVerifyNow, core.peerFindRoot)
 
 	leaf, err := x509.Parse(chain[0])
 	if err != nil {
-		c.fail("tls13: unparseable server certificate: " + err.Error())
+		core.fail("tls13: unparseable server certificate: " + err.Error())
 		return
 	}
 
@@ -330,20 +330,20 @@ func (c *ClientConnT) handleCertificate(body []byte) {
 	// needs it, by which point the shared reassembly buffer has been
 	// reset and reused -- so it's copied out into its own small,
 	// owned peerKeyT (see that type's own comment).
-	c.peerKey = peerKeyT{
+	core.peerKey = peerKeyT{
 		alg:         leaf.KeyAlg,
 		rsaModulus:  append([]byte(nil), leaf.RSAModulus...),
 		rsaExponent: append([]byte(nil), leaf.RSAExponent...),
 		ecPoint:     append([]byte(nil), leaf.ECPoint...),
 	}
-	c.havePeerLeaf = true
+	core.havePeerLeaf = true
 
 	// The transcript through Certificate is what CertificateVerify
 	// signs. Snapshot it now: by the time that message has been
 	// reassembled it is itself in the running hash.
-	snapshot := c.transcript
-	copy(c.thPeerCerts[:], snapshot.Sum(nil))
-	c.haveThPeerCerts = true
+	snapshot := core.transcript
+	copy(core.thPeerCerts[:], snapshot.Sum(nil))
+	core.haveThPeerCerts = true
 }
 
 // The two context strings a CertificateVerify's preamble can use (RFC
@@ -469,18 +469,18 @@ func verifyCertificateVerify(key peerKeyT, preamble []byte, body []byte) error {
 // leaf's private key (RFC 8446 section 4.4.3). Without this the chain
 // means nothing: a chain is public, so anyone can replay one. Ported
 // from handle_certificate_verify.
-func (c *ClientConnT) handleCertificateVerify(body []byte) {
-	if !c.havePeerLeaf || !c.haveThPeerCerts {
-		c.fail("tls13: CertificateVerify before Certificate")
+func (core *ConnT) handleCertificateVerify(body []byte) {
+	if !core.havePeerLeaf || !core.haveThPeerCerts {
+		core.fail("tls13: CertificateVerify before Certificate")
 		return
 	}
-	preamble := certificateVerifyPreamble(c.thPeerCerts, certVerifyContextServer)
-	err := verifyCertificateVerify(c.peerKey, preamble, body)
+	preamble := certificateVerifyPreamble(core.thPeerCerts, certVerifyContextServer)
+	err := verifyCertificateVerify(core.peerKey, preamble, body)
 	if err != nil {
-		c.fail("tls13: " + err.Error())
+		core.fail("tls13: " + err.Error())
 		return
 	}
-	c.peerCertVerified = true
+	core.peerCertVerified = true
 }
 
 // handleServerFinished verifies the server's Finished, derives
@@ -497,9 +497,9 @@ func (c *ClientConnT) handleCertificateVerify(body []byte) {
 // whether Certificate and CertificateVerify actually arrived at all,
 // and there is nothing to send our own flight IN RESPONSE TO if they
 // didn't.
-func (c *ClientConnT) handleServerFinished(msg []byte) {
+func (core *ConnT) handleServerFinished(msg []byte) {
 	if len(msg) != HashLen {
-		c.fail("tls13: bad Finished length")
+		core.fail("tls13: bad Finished length")
 		return
 	}
 
@@ -507,15 +507,15 @@ func (c *ClientConnT) handleServerFinished(msg []byte) {
 	// message -- and by now this message is already in the running
 	// hash, header and all. That is why thPreMsg exists: it was
 	// copied before the header went in.
-	snapshot := c.thPreMsg
+	snapshot := core.thPreMsg
 	var thBefore [32]byte
 	copy(thBefore[:], snapshot.Sum(nil))
 
-	expect := Finished(c.serverHSSecret, thBefore)
+	expect := Finished(core.serverHSSecret, thBefore)
 	if !constantTimeEqual(expect[:], msg) {
 		// Either the server is not who it shares a secret with, or
 		// the schedule is wrong.
-		c.fail("tls13: server Finished did not verify")
+		core.fail("tls13: server Finished did not verify")
 		return
 	}
 
@@ -523,28 +523,28 @@ func (c *ClientConnT) handleServerFinished(msg []byte) {
 	// the matching key. Reaching Finished without both means it
 	// skipped a message, and continuing would authenticate nothing.
 	// (The chain itself was already verified in handleCertificate.)
-	if !c.havePeerLeaf || !c.peerCertVerified {
-		c.fail("tls13: server never sent a certificate")
+	if !core.havePeerLeaf || !core.peerCertVerified {
+		core.fail("tls13: server never sent a certificate")
 		return
 	}
 
 	// Application secrets come from the transcript THROUGH the
 	// server Finished -- which is now current, since it was added
 	// before this function ran.
-	snapshot2 := c.transcript
+	snapshot2 := core.transcript
 	var thAfter [32]byte
 	copy(thAfter[:], snapshot2.Sum(nil))
 
-	c.masterSecret = MasterSecret(c.handshakeSecret)
-	c.clientAPSecret = DeriveSecret(c.masterSecret, "c ap traffic", thAfter)
-	c.serverAPSecret = DeriveSecret(c.masterSecret, "s ap traffic", thAfter)
+	core.masterSecret = MasterSecret(core.handshakeSecret)
+	core.clientAPSecret = DeriveSecret(core.masterSecret, "c ap traffic", thAfter)
+	core.serverAPSecret = DeriveSecret(core.masterSecret, "s ap traffic", thAfter)
 
 	// The client's own Finished is sent under the HANDSHAKE keys and
 	// covers the same transcript, so it has to go out before the
 	// transmit keys are switched.
-	c.txKey, c.txIV = TrafficKeys(c.clientHSSecret)
-	c.txSeq = 0
-	c.txEncrypted = true
+	core.txKey, core.txIV = TrafficKeys(core.clientHSSecret)
+	core.txSeq = 0
+	core.txEncrypted = true
 
 	// The requested client Certificate (plus the CertificateVerify
 	// proving we hold its key) comes first and is part of what our
@@ -553,56 +553,56 @@ func (c *ClientConnT) handleServerFinished(msg []byte) {
 	// the SERVER's Finished. certRequested being false here means
 	// the server never sent CertificateRequest at all, which mTLS
 	// being mandatory makes a protocol failure, not a quieter path.
-	if !c.certRequested {
-		c.fail("tls13: server did not request a client certificate (mTLS is mandatory)")
+	if !core.certRequested {
+		core.fail("tls13: server did not request a client certificate (mTLS is mandatory)")
 		return
 	}
 
-	certMsg, err := buildCertificateMsg(c.ownCertDER)
+	certMsg, err := buildCertificateMsg(core.ownCertDER)
 	if err != nil {
-		c.fail("tls13: " + err.Error())
+		core.fail("tls13: " + err.Error())
 		return
 	}
-	c.sendHandshake(hsCertificate, certMsg)
-	if c.Failed() {
+	core.sendHandshake(hsCertificate, certMsg)
+	if core.Failed() {
 		return
 	}
 
-	snapshotCerts := c.transcript
+	snapshotCerts := core.transcript
 	var thClientCerts [32]byte
 	copy(thClientCerts[:], snapshotCerts.Sum(nil))
 
 	preamble := certificateVerifyPreamble(thClientCerts, certVerifyContextClient)
-	sig := ed25519.Sign(c.ownCertSeed, preamble)
-	c.sendHandshake(hsCertificateVerify, buildCertificateVerifyMsg(sig))
-	if c.Failed() {
+	sig := ed25519.Sign(core.ownCertSeed, preamble)
+	core.sendHandshake(hsCertificateVerify, buildCertificateVerifyMsg(sig))
+	if core.Failed() {
 		return
 	}
 
 	var thFin [32]byte
-	snapshot3 := c.transcript
+	snapshot3 := core.transcript
 	copy(thFin[:], snapshot3.Sum(nil))
 
-	verify := Finished(c.clientHSSecret, thFin)
-	c.sendHandshake(hsFinished, verify[:])
-	if c.Failed() {
+	verify := Finished(core.clientHSSecret, thFin)
+	core.sendHandshake(hsFinished, verify[:])
+	if core.Failed() {
 		return
 	}
 
-	c.txKey, c.txIV = TrafficKeys(c.clientAPSecret)
-	c.txSeq = 0
-	c.rxKey, c.rxIV = TrafficKeys(c.serverAPSecret)
-	c.rxSeq = 0
+	core.txKey, core.txIV = TrafficKeys(core.clientAPSecret)
+	core.txSeq = 0
+	core.rxKey, core.rxIV = TrafficKeys(core.serverAPSecret)
+	core.rxSeq = 0
 
 	// NOW the chain's trust, with our own flight already on the
 	// wire -- see this function's own comment for why here and not
 	// in handleCertificate, where it was actually computed.
-	if c.peerChainErr != nil {
-		c.fail(c.peerChainErr.Error())
+	if core.peerChainErr != nil {
+		core.fail(core.peerChainErr.Error())
 		return
 	}
-	c.peerAuthOk = true
+	core.peerAuthOk = true
 
-	c.state = stateEstablished
-	c.markEstablished()
+	core.state = stateEstablished
+	core.markEstablished()
 }

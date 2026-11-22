@@ -67,7 +67,7 @@ func newSelfSignedServer(t *testing.T) (cfg *tls.Config, leaf *ix509.Certificate
 		CurvePreferences: []tls.CurveID{tls.X25519},
 		MinVersion:       tls.VersionTLS13,
 		MaxVersion:       tls.VersionTLS13,
-		// mTLS is mandatory: ClientConnT always presents a
+		// mTLS is mandatory: a client ConnT always presents a
 		// certificate, so this reference server must ask for one.
 		// RequireAnyClientCert accepts whatever is presented without
 		// its own CA check -- this file has no reason to also stand
@@ -160,7 +160,7 @@ func listenAndServe(t *testing.T, cfg *tls.Config) (addr string, wg *sync.WaitGr
 // ProcessIncoming returns and appending any application data to
 // received (if not nil), until c establishes, fails, or closes, or a
 // read fails (e.g. on timeout or EOF).
-func pumpClient(c *ourtls.ClientConnT, raw net.Conn, received *bytes.Buffer, chunkSize int) {
+func pumpClient(c *ourtls.ConnT, raw net.Conn, received *bytes.Buffer, chunkSize int) {
 	pumpUntil(c, raw, received, chunkSize, func() bool {
 		return c.Status() != ourtls.StatusHandshaking
 	})
@@ -168,7 +168,7 @@ func pumpClient(c *ourtls.ClientConnT, raw net.Conn, received *bytes.Buffer, chu
 
 // pumpUntil is pumpClient's general form: it keeps reading/feeding
 // until done reports true or a read fails.
-func pumpUntil(c *ourtls.ClientConnT, raw net.Conn, received *bytes.Buffer, chunkSize int, done func() bool) {
+func pumpUntil(c *ourtls.ConnT, raw net.Conn, received *bytes.Buffer, chunkSize int, done func() bool) {
 	size := chunkSize
 	if size <= 0 {
 		size = 4096
@@ -195,12 +195,13 @@ func pumpUntil(c *ourtls.ClientConnT, raw net.Conn, received *bytes.Buffer, chun
 	}
 }
 
-// dialClient dials addr and wraps the connection in a tls13.ClientConnT,
-// configured with clientCertDER/clientSeed as its own identity -- mTLS
+// dialClient dials addr and wraps the connection in a tls13.ConnT
+// (client role), configured with clientCertDER/clientSeed as its own
+// identity -- mTLS
 // is mandatory, so every dialed client needs one. received is where
 // the caller should look for application data pumpClient/pumpUntil
 // collects via ProcessIncoming.
-func dialClient(t *testing.T, addr, host string, clientCertDER [][]byte, clientSeed [32]byte) (c *ourtls.ClientConnT, raw net.Conn, received *bytes.Buffer) {
+func dialClient(t *testing.T, addr, host string, clientCertDER [][]byte, clientSeed [32]byte) (c *ourtls.ConnT, raw net.Conn, received *bytes.Buffer) {
 	t.Helper()
 	raw, err := net.Dial("tcp", addr)
 	if err != nil {

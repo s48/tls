@@ -8,14 +8,14 @@ import (
 )
 
 // TestHandleServerFinishedRequiresCertificateVerify is a regression
-// test for an asymmetry ServerConnT already guarded against
-// (clientCertVerified, now peerCertVerified) but ClientConnT did not:
-// a server that sends Certificate and then jumps straight to
+// test for an asymmetry the server role already guarded against
+// (clientCertVerified, now peerCertVerified) but the client role did
+// not: a server that sends Certificate and then jumps straight to
 // Finished, skipping CertificateVerify entirely, used to authenticate
 // as if the chain had been proven -- handleServerFinished only ever
 // checked havePeerLeaf. Drives handleServerFinished directly (a
-// package-internal test, so it can reach into ClientConnT's state)
-// with a genuine, correctly-computed Finished MAC, so this is
+// package-internal test, so it can reach into a client-role ConnT's
+// state) with a genuine, correctly-computed Finished MAC, so this is
 // checking the real certificate-completeness gate, not a stand-in
 // for it.
 func TestHandleServerFinishedRequiresCertificateVerify(t *testing.T) {

@@ -1,9 +1,9 @@
-// This file declares the operational contract ClientConnT and
-// ServerConnT both satisfy once configured (New/SetVerify/... or
-// NewServer/SetClientVerify/...): drive a connection purely by
-// handing it incoming bytes and application data and getting back
-// bytes to write, with no send/data callback and no transport of its
-// own. Configuration itself -- Start, SetVerify, SetClientCert,
+// This file declares the operational contract ConnT satisfies once
+// configured (New/SetVerify/... or NewServer/SetClientVerify/...),
+// however it was constructed: drive a connection purely by handing it
+// incoming bytes and application data and getting back bytes to
+// write, with no send/data callback and no transport of its own.
+// Configuration itself -- Start, SetVerify, SetClientCert,
 // SetClientVerify -- is role-specific and stays off this interface.
 //
 // TlsStatusT itself is declared in connCore.go, alongside the status
@@ -11,10 +11,10 @@
 // to the interface that merely exposes it.
 package tls13
 
-// TlsConnT is the common contract both ClientConnT and ServerConnT
-// satisfy: neither ever touches a transport or calls back into
-// caller-supplied send/data functions -- every method instead
-// returns the bytes the caller needs to write, directly.
+// TlsConnT is the contract ConnT satisfies: it never touches a
+// transport or calls back into caller-supplied send/data functions --
+// every method instead returns the bytes the caller needs to write,
+// directly.
 type TlsConnT interface {
 	// ProcessIncoming processes ciphertext (or, before the handshake
 	// completes, plaintext) just read from the transport. It returns
@@ -38,5 +38,4 @@ type TlsConnT interface {
 	Close() ([]byte, error)
 }
 
-var _ TlsConnT = (*ClientConnT)(nil)
-var _ TlsConnT = (*ServerConnT)(nil)
+var _ TlsConnT = (*ConnT)(nil)

@@ -30,7 +30,7 @@ import (
 // exercised against a fully independent implementation PRESENTING
 // the cert, not just this repo's own client (serverconn_test.go's
 // tests only ever exercise the signing side with this repo's own
-// ClientConnT).
+// client-role ConnT).
 func TestServerAgainstStdlibClient(t *testing.T) {
 	id, err := selfsigned.Generate("localhost", time.Now().Unix())
 	if err != nil {
