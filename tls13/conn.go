@@ -24,11 +24,11 @@
 // -- transport agnostic, on purpose --
 //
 // ConnT never touches a socket. Ciphertext arrives through
-// ProcessIncoming and outgoing bytes come back as its return value
-// (see tlsconn.go's TlsConnT interface), so the same connection can
-// run against any transport; cmd/tlsclient and cmd/tlsserver wire it
-// to a real net.Conn. Outgoing bytes accumulate in outBuf and
-// decrypted application data in appBuf, both drained (returned, then
+// ProcessIncoming and outgoing bytes come back as its return value,
+// so the same connection can run against any transport; cmd/tlsclient
+// and cmd/tlsserver wire it to a real net.Conn. Outgoing bytes
+// accumulate in outBuf and decrypted application data in appBuf,
+// both drained (returned, then
 // cleared) by whichever public method -- ProcessIncoming, Send,
 // Close, or Start -- just produced them.
 //
@@ -75,17 +75,11 @@ import (
 	"tls13/crypto/sha256"
 )
 
-// dispatchHSFuncT handles one fully reassembled handshake message.
-// Genuinely role-specific (client and server dispatch completely
-// different message sets), so this still has to be passed in on each
-// call to feed; see ConnT.ProcessIncoming, the only caller.
-type dispatchHSFuncT func(hsType byte, body []byte)
-
 // TlsStatusT is a connection's coarse lifecycle state: still
-// handshaking, established, closed, or failed. It is both ConnT's own
-// internal status field's type (below) and what TlsConnT.Status
-// (tlsconn.go) exposes -- the same enum, not two translated between.
-// The finer-grained "which message is expected next" state
+// handshaking, established, closed, or failed. It is ConnT's own
+// internal status field's type, and what Status exposes -- the same
+// enum, not two translated between. The finer-grained "which message
+// is expected next" state
 // (connStateT) is role-specific and kept in step with status at the
 // few points where it changes.
 type TlsStatusT uint8
@@ -212,17 +206,8 @@ type ConnT struct {
 	clientAPSecret, serverAPSecret [32]byte
 
 	// -- record protection --
-	rxKey, txKey             [32]byte
-	rxIV, txIV               [12]byte
-	rxSeq, txSeq             uint64
+	rx, tx                   trafficKeysT
 	rxEncrypted, txEncrypted bool
-
-	// -- record reassembly --
-	recHeader    [5]byte
-	recHeaderLen int
-	recWant      int
-	recBodyArr   [maxRecord]byte
-	recBody      bufferT
 
 	nRecords   uint32
 	nHSMsgs    uint32
@@ -289,11 +274,10 @@ func NewServer(certDER [][]byte, seed [32]byte) *ConnT {
 	return s
 }
 
-// init wires up the two reassembly buffers against their own backing
-// arrays. Called by both New and NewServer, identically -- the one
-// piece of their construction that never differed.
+// init wires up the handshake reassembly buffer against its own
+// backing array. Called by both New and NewServer, identically -- the
+// one piece of their construction that never differed.
 func (core *ConnT) init() {
-	core.recBody = newFixedBuf(core.recBodyArr[:])
 	core.hsBody = newFixedBuf(core.hsBodyArr[:])
 }
 
@@ -402,25 +386,10 @@ func (core *ConnT) Start() ([]byte, error) {
 	return core.drainOut(), nil
 }
 
-// ProcessIncoming processes ciphertext (or, before the handshake
-// completes, plaintext) read from the transport, returning bytes to
-// write back, any decrypted application data, and an error if the
-// connection failed. The shared reassembly loop lives in feed;
-// processClientHandshakeMsg/processServerHandshakeMsg is this
-// connection's own answer to the one thing it needs, picked by
-// amServer.
-func (core *ConnT) ProcessIncoming(incoming []byte) ([]byte, []byte, error) {
-	if core.amServer {
-		return core.feed(incoming, core.processServerHandshakeMsg)
-	}
-	return core.feed(incoming, core.processClientHandshakeMsg)
-}
-
 // Progress reports handshake progress, for diagnosing a flight that
 // never completes.
 func (core *ConnT) Progress() (records, msgs uint32, lastType byte, state byte) {
-	records, msgs, lastType = core.progress()
-	return records, msgs, lastType, byte(core.state)
+	return core.nRecords, core.nHSMsgs, core.lastHSType, byte(core.state)
 }
 
 func (core *ConnT) Failed() bool      { return core.status == StatusFailed }
@@ -525,14 +494,6 @@ func (core *ConnT) Close() ([]byte, error) {
 	return core.drainOut(), nil
 }
 
-// progress reports the counters behind Progress; the state byte
-// itself is role-specific (connStateT has separate client-only and
-// server-only states, for whichever handshake message is expected
-// next) and is appended by Progress itself.
-func (core *ConnT) progress() (records, msgs uint32, lastType byte) {
-	return core.nRecords, core.nHSMsgs, core.lastHSType
-}
-
 // sendRecord emits one record, encrypting it when transmit keys are
 // active. Ported from tls.c's send_record. Role-agnostic: a ConnT
 // calls this identically whichever role it's playing.
@@ -551,12 +512,11 @@ func (core *ConnT) sendRecord(recType byte, body []byte) {
 		return
 	}
 
-	out, err := sealRecord(core.txKey, core.txIV, core.txSeq, recType, body)
+	out, err := sealRecord(&core.tx, recType, body)
 	if err != nil {
 		core.fail(err.Error())
 		return
 	}
-	core.txSeq++
 	core.outBufs = append(core.outBufs, out...)
 }
 
@@ -588,90 +548,65 @@ func (core *ConnT) sendHandshake(hsType byte, body []byte) {
 	core.sendRecord(recHandshake, msg)
 }
 
-// feed delivers ciphertext (or plaintext, before encryption starts)
-// read from the transport. Ported from tls_feed: a streaming state
-// machine over 5-byte record headers plus bodies, since records may
-// arrive split across many calls. dispatchHS supplies the one
-// genuinely role-specific thing a reassembled handshake message
-// needs; see ProcessIncoming, the only caller.
-func (core *ConnT) feed(data []byte, dispatchHS dispatchHSFuncT) ([]byte, []byte, error) {
-
+// ProcessIncoming processes zero or more complete TLS records at the
+// front of data, returning bytes to write back, any decrypted
+// application data, the number of trailing bytes of data that were
+// not part of a complete record, and an error if the connection
+// failed. The caller must save those trailing bytes and prepend them
+// to whatever it reads next before calling ProcessIncoming again.
+func (core *ConnT) ProcessIncoming(data []byte) ([]byte, []byte, int, error) {
 	for 0 < len(data) && !core.Failed() && !core.Closed() {
-
-		if core.recWant == 0 {
-			take := 5 - core.recHeaderLen
-			if len(data) < take {
-				take = len(data)
-			}
-			copy(core.recHeader[core.recHeaderLen:], data[:take])
-			core.recHeaderLen += take
-			data = data[take:]
-
-			if core.recHeaderLen < 5 {
-				return core.drainOut(), core.drainApp(), core.Err()
-			}
-
-			body := int(core.recHeader[3])<<8 | int(core.recHeader[4])
-			if maxRecord < body {
-				core.fail("tls13: oversized record")
-				return core.drainOut(), core.drainApp(), core.Err()
-			}
-			core.recWant = body
-			core.recHeaderLen = 0
-
-			// A zero-length record is legal for some types and is
-			// simply nothing to process.
-			if core.recWant == 0 {
-				recType := core.recHeader[0]
-				core.processRecord(recType, nil, dispatchHS)
-				continue
-			}
-
-			continue
+		remaining := core.processIncomingMessage(data)
+		if len(remaining) == len(data) {
+			break
 		}
-
-		take := core.recWant - core.recBody.Len()
-		if len(data) < take {
-			take = len(data)
-		}
-		n, err := core.recBody.Write(data[:take])
-		if err != nil {
-			core.fail("tls13: oversized record")
-			return core.drainOut(), core.drainApp(), core.Err()
-		}
-		data = data[n:]
-
-		if core.recBody.Len() == core.recWant {
-			recType := core.recHeader[0]
-			bodyLen := core.recWant
-			body := make([]byte, bodyLen)
-			copy(body, core.recBody.Bytes())
-			core.recBody.Reset()
-			core.recWant = 0
-			core.processRecord(recType, body, dispatchHS)
-		}
+		data = remaining
 	}
-	return core.drainOut(), core.drainApp(), core.Err()
+	return core.drainOut(), core.drainApp(), len(data), core.Err()
+}
+
+// processIncomingMessage processes the one complete record at the
+// front of data, if data contains one, and returns data advanced past
+// it. If data does not yet contain a full record (a 5-byte header
+// plus its declared body length), it is returned completely
+// unchanged -- the caller (ProcessIncoming) uses that to know nothing
+// was consumed.
+func (core *ConnT) processIncomingMessage(data []byte) []byte {
+	if len(data) < 5 {
+		return data
+	}
+	bodyLen := int(data[3])<<8 | int(data[4])
+	if maxRecord < bodyLen {
+		core.fail("tls13: oversized record")
+		return data
+	}
+	if len(data) < 5+bodyLen {
+		return data
+	}
+
+	recType := data[0]
+	body := data[5 : 5+bodyLen]
+	core.processRecord(recType, body)
+	return data[5+bodyLen:]
 }
 
 // processRecord handles one fully-reassembled record. Ported from
 // tls.c's process_record.
-func (core *ConnT) processRecord(recType byte, body []byte, dispatchHS dispatchHSFuncT) {
+func (core *ConnT) processRecord(recType byte, body []byte) {
 
 	if core.rxEncrypted && recType == recApplicationData {
 		core.nRecords++
 
-		innerType, plain, ok := openRecord(core.rxKey, core.rxIV, core.rxSeq, body)
+		innerType, plain, ok := openRecord(&core.rx, body)
 		if !ok {
 			// Which record, how long, and under which keys. A tag
 			// mismatch on the first record after a key change is a
 			// different bug from one in the middle of a stream.
 			core.fail(fmt.Sprintf(
 				"tls13: record %d (%d bytes, seq %d) failed to decrypt",
-				core.nRecords, len(body), core.rxSeq))
+				core.nRecords, len(body), core.rx.seq))
 			return
 		}
-		core.rxSeq++
 		recType = innerType
 		body = plain
 
@@ -686,7 +621,7 @@ func (core *ConnT) processRecord(recType byte, body []byte, dispatchHS dispatchH
 
 	case recHandshake:
 		core.nRecords++
-		core.feedHandshake(body, dispatchHS)
+		core.feedHandshake(body)
 
 	case recApplicationData:
 		// peerAuthOk as well as Established() -- see the comment on
@@ -727,8 +662,11 @@ func (core *ConnT) processRecord(recType byte, body []byte, dispatchHS dispatchH
 // state machine rather than "reassemble a message then parse it"
 // because a certificate chain is routinely larger than any buffer
 // worth spending here, and it still has to reach the transcript byte
-// for byte. Ported from tls.c's feed_handshake.
-func (core *ConnT) feedHandshake(p []byte, dispatchHS dispatchHSFuncT) {
+// for byte. Ported from tls.c's feed_handshake. Dispatches each
+// reassembled message to processClientHandshakeMsg/
+// processServerHandshakeMsg by amServer, the one genuinely
+// role-specific thing this needs.
+func (core *ConnT) feedHandshake(p []byte) {
 	for 0 < len(p) && !core.Failed() {
 
 		if !core.hsInBody {
@@ -767,7 +705,7 @@ func (core *ConnT) feedHandshake(p []byte, dispatchHS dispatchHSFuncT) {
 			core.lastHSType = core.hsType
 
 			if core.hsNeed == 0 {
-				dispatchHS(core.hsType, nil)
+				core.processHandshakeMsg(nil)
 				core.hsInBody = false
 			}
 
@@ -786,9 +724,41 @@ func (core *ConnT) feedHandshake(p []byte, dispatchHS dispatchHSFuncT) {
 		p = p[take:]
 
 		if core.hsAccum == core.hsNeed {
-			dispatchHS(core.hsType, core.hsBody.Bytes())
+			core.processHandshakeMsg(core.hsBody.Bytes())
 			core.hsInBody = false
 			core.hsAccum = 0
 		}
+	}
+}
+
+// The key update handler is the same for server and client so we
+// handle it here. Our rx direction always ratchets the peer's AP
+// secret (serverAPSecret for a client, clientAPSecret for a server);
+// our tx direction always ratchets our own.
+func (core *ConnT) processHandshakeMsg(body []byte) {
+	if core.hsType == hsKeyUpdate {
+		// Handled rather than ignored. A server that sends one has
+		// already switched its own keys, so ignoring it means
+		// every subsequent record fails to decrypt.
+		if core.state != stateEstablished {
+			core.fail("tls13: early KeyUpdate")
+			return
+		}
+		rxSecret, txSecret := &core.serverAPSecret, &core.clientAPSecret
+		if core.amServer {
+			rxSecret, txSecret = &core.clientAPSecret, &core.serverAPSecret
+		}
+		UpdateTrafficSecret(rxSecret)
+		TrafficKeys(*rxSecret, &core.rx)
+		// request_update == 1 asks us to rekey our side too.
+		if 1 <= len(body) && body[0] == 1 {
+			core.sendHandshake(hsKeyUpdate, []byte{0})
+			UpdateTrafficSecret(txSecret)
+			TrafficKeys(*txSecret, &core.tx)
+		}
+	} else if core.amServer {
+		core.processServerHandshakeMsg(body)
+	} else {
+		core.processClientHandshakeMsg(body)
 	}
 }

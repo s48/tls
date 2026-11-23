@@ -19,8 +19,8 @@ import (
 // too large to reassemble. Mirrors processClientHandshakeMsg
 // (handshake.go), but for the much smaller set of message types a
 // server ever receives.
-func (core *ConnT) processServerHandshakeMsg(hsType byte, body []byte) {
-	switch hsType {
+func (core *ConnT) processServerHandshakeMsg(body []byte) {
+	switch core.hsType {
 
 	case hsClientHello:
 		if core.state != stateWaitCH {
@@ -49,25 +49,6 @@ func (core *ConnT) processServerHandshakeMsg(hsType byte, body []byte) {
 			return
 		}
 		core.handleCertificateVerify(body, certVerifyContextClient)
-
-	case hsKeyUpdate:
-		// Handled rather than ignored, for the same reason the client
-		// side handles it: ignoring it desynchronises the record
-		// layer the moment the peer rekeys.
-		if core.state != stateEstablished {
-			core.fail("tls13: early KeyUpdate")
-			return
-		}
-		UpdateTrafficSecret(&core.clientAPSecret)
-		core.rxKey, core.rxIV = TrafficKeys(core.clientAPSecret)
-		core.rxSeq = 0
-		// request_update == 1 asks us to rekey our side too.
-		if 1 <= len(body) && body[0] == 1 {
-			core.sendHandshake(hsKeyUpdate, []byte{0})
-			UpdateTrafficSecret(&core.serverAPSecret)
-			core.txKey, core.txIV = TrafficKeys(core.serverAPSecret)
-			core.txSeq = 0
-		}
 
 	default:
 		// Unknown handshake types are hashed and skipped rather than
@@ -223,8 +204,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 
 	// -- handshake traffic secrets, same calls the client makes for
 	// its own ServerHello handling, sides swapped --
-	snapshot := core.transcript
-	th := ([32]byte)(snapshot.Sum())
+	th := ([32]byte)(core.transcript.Sum())
 	core.clientHSSecret = DeriveSecret(core.handshakeSecret, "c hs traffic", th)
 	core.serverHSSecret = DeriveSecret(core.handshakeSecret, "s hs traffic", th)
 
@@ -232,11 +212,9 @@ func (core *ConnT) handleClientHello(body []byte) {
 	// which is mid-flight with the peer, the server's entire
 	// remaining first flight goes out with nothing expected back in
 	// between, so there is no reason to delay the rx switch.
-	core.txKey, core.txIV = TrafficKeys(core.serverHSSecret)
-	core.txSeq = 0
+	TrafficKeys(core.serverHSSecret, &core.tx)
 	core.txEncrypted = true
-	core.rxKey, core.rxIV = TrafficKeys(core.clientHSSecret)
-	core.rxSeq = 0
+	TrafficKeys(core.clientHSSecret, &core.rx)
 	core.rxEncrypted = true
 
 	// -- EncryptedExtensions --
@@ -282,8 +260,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 	}
 
 	// -- the server's own Finished --
-	snapshot3 := core.transcript
-	thBeforeOwnFinished := ([32]byte)(snapshot3.Sum())
+	thBeforeOwnFinished := ([32]byte)(core.transcript.Sum())
 	serverFinished := Finished(core.serverHSSecret, thBeforeOwnFinished)
 	core.sendHandshake(hsFinished, serverFinished[:])
 	if core.Failed() {
@@ -292,16 +269,14 @@ func (core *ConnT) handleClientHello(body []byte) {
 
 	// -- application secrets, from the transcript through the
 	// server's OWN Finished (now current) --
-	snapshot4 := core.transcript
-	thAfter := ([32]byte)(snapshot4.Sum())
+	thAfter := ([32]byte)(core.transcript.Sum())
 	core.masterSecret = MasterSecret(core.handshakeSecret)
 	core.clientAPSecret = DeriveSecret(core.masterSecret, "c ap traffic", thAfter)
 	core.serverAPSecret = DeriveSecret(core.masterSecret, "s ap traffic", thAfter)
 
 	// Switch TX ONLY to application keys: the client has not sent its
 	// Finished yet, so rx stays on handshake keys until it does.
-	core.txKey, core.txIV = TrafficKeys(core.serverAPSecret)
-	core.txSeq = 0
+	TrafficKeys(core.serverAPSecret, &core.tx)
 
 	core.state = stateWaitFinished
 }
@@ -319,8 +294,7 @@ func (core *ConnT) handleClientFinished(msg []byte) {
 	// verify_data covers the transcript up to but not including this
 	// message -- thPreMsg was snapshotted before this message's
 	// header went into the running hash, in feedHandshake.
-	snapshot := core.thPreMsg
-	thBefore := ([32]byte)(snapshot.Sum())
+	thBefore := ([32]byte)(core.thPreMsg.Sum())
 
 	expect := Finished(core.clientHSSecret, thBefore)
 	if !constantTimeEqual(expect[:], msg) {
@@ -328,8 +302,7 @@ func (core *ConnT) handleClientFinished(msg []byte) {
 		return
 	}
 
-	core.rxKey, core.rxIV = TrafficKeys(core.clientAPSecret)
-	core.rxSeq = 0
+	TrafficKeys(core.clientAPSecret, &core.rx)
 
 	// A client certificate is mandatory: an empty Certificate (the
 	// compliant way to decline) and a Certificate with no matching

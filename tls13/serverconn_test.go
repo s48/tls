@@ -55,12 +55,15 @@ func serveEchoOnce(t *testing.T, raw net.Conn, certDER [][]byte, seed [32]byte, 
 		size = 4096
 	}
 	buf := make([]byte, size)
+	var pending []byte
 	readUntil := func(done func() bool) {
 		for !done() {
 			raw.SetReadDeadline(time.Now().Add(10 * time.Second))
 			n, err := raw.Read(buf)
 			if 0 < n {
-				out, appData, _ := s.ProcessIncoming(buf[:n])
+				pending = append(pending, buf[:n]...)
+				out, appData, unconsumed, _ := s.ProcessIncoming(pending)
+				pending = pending[len(pending)-unconsumed:]
 				if 0 < len(out) {
 					raw.Write(out)
 				}

@@ -46,7 +46,7 @@ func plaintextRecordBytes(recType byte, bodyLen int) ([]byte, error) {
 // recovered after decryption (see openRecord). The additional data is
 // the outer header exactly as it goes on the wire, INCLUDING the
 // length of the ciphertext and tag.
-func sealRecord(key [32]byte, iv [12]byte, seq uint64, innerType byte, body []byte) ([][]byte, error) {
+func sealRecord(keys *trafficKeysT, innerType byte, body []byte) ([][]byte, error) {
 	inner := len(body) + 1 + TagLen
 	if maxRecord < inner {
 		return nil, errOversizedRecord
@@ -56,19 +56,20 @@ func sealRecord(key [32]byte, iv [12]byte, seq uint64, innerType byte, body []by
 	copy(plainWithType, body)
 	plainWithType[len(body)] = innerType // the real content type, inside
 
-	nonce := Nonce(iv, seq)
-	ciphertext, tag := AEADSeal(key, nonce, ad, plainWithType)
+	nonce := Nonce(keys.iv, keys.seq)
+	ciphertext, tag := AEADSeal(keys.key, nonce, ad, plainWithType)
+	keys.seq++
 
 	return [][]byte{ad, ciphertext, tag[:]}, nil
 }
 
 // openRecord decrypts outerBody -- the ciphertext and tag that
-// followed an already-consumed 5-byte record header -- under key/iv
-// at sequence number seq, and recovers the real inner content type by
-// stripping trailing zero padding. Role-agnostic, the inverse of
-// sealRecord; ok is false on a short body, a failed AEAD tag, or
-// padding that leaves nothing behind.
-func openRecord(key [32]byte, iv [12]byte, seq uint64, outerBody []byte) (innerType byte, plain []byte, ok bool) {
+// followed an already-consumed 5-byte record header -- under
+// keys.key/keys.iv at sequence number keys.seq, and recovers the real
+// inner content type by stripping trailing zero padding. Role-
+// agnostic, the inverse of sealRecord; ok is false on a short body, a
+// failed AEAD tag, or padding that leaves nothing behind.
+func openRecord(keys *trafficKeysT, outerBody []byte) (innerType byte, plain []byte, ok bool) {
 	if len(outerBody) < TagLen+1 {
 		return 0, nil, false
 	}
@@ -80,13 +81,14 @@ func openRecord(key [32]byte, iv [12]byte, seq uint64, outerBody []byte) (innerT
 	ad[3] = byte(len(outerBody) >> 8)
 	ad[4] = byte(len(outerBody))
 
-	nonce := Nonce(iv, seq)
+	nonce := Nonce(keys.iv, keys.seq)
 	tag := ([TagLen]byte)(outerBody[plainLen:])
 
-	opened, okOpen := AEADOpen(key, nonce, ad[:], outerBody[:plainLen], tag)
+	opened, okOpen := AEADOpen(keys.key, nonce, ad[:], outerBody[:plainLen], tag)
 	if !okOpen {
 		return 0, nil, false
 	}
+	keys.seq++
 
 	// The real content type is the last non-zero byte; everything
 	// after it is padding the peer chose to add.

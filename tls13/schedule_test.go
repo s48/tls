@@ -74,14 +74,15 @@ func TestFullScheduleAgainstIndependentPrototype(t *testing.T) {
 		t.Fatalf("server_hs_traffic = %x, want %x", shts, wantSHTS)
 	}
 
-	ckey, civ := TrafficKeys(chts)
+	var ckeys trafficKeysT
+	TrafficKeys(chts, &ckeys)
 	wantKey := hexBytes(t, "4f4ee96fd41491809a81ba871a6b494546e6b24f62564d65a00098634472fbc3")
 	wantIV := hexBytes(t, "27e36ce868726e2699515091")
-	if !bytes.Equal(ckey[:], wantKey) {
-		t.Fatalf("client_hs_key = %x, want %x", ckey, wantKey)
+	if !bytes.Equal(ckeys.key[:], wantKey) {
+		t.Fatalf("client_hs_key = %x, want %x", ckeys.key, wantKey)
 	}
-	if !bytes.Equal(civ[:], wantIV) {
-		t.Fatalf("client_hs_iv = %x, want %x", civ, wantIV)
+	if !bytes.Equal(ckeys.iv[:], wantIV) {
+		t.Fatalf("client_hs_iv = %x, want %x", ckeys.iv, wantIV)
 	}
 
 	cfin := Finished(chts, transcriptSH)

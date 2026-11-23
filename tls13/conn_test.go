@@ -173,6 +173,7 @@ func pumpUntil(c *ourtls.ConnT, raw net.Conn, received *bytes.Buffer, chunkSize 
 	if size <= 0 {
 		size = 4096
 	}
+	var pending []byte
 	buf := make([]byte, size)
 	for !done() {
 		// 10s, not 2-3s: under go test -race, an mTLS flight's extra
@@ -181,7 +182,9 @@ func pumpUntil(c *ourtls.ConnT, raw net.Conn, received *bytes.Buffer, chunkSize 
 		raw.SetReadDeadline(time.Now().Add(10 * time.Second))
 		n, err := raw.Read(buf)
 		if 0 < n {
-			out, appData, _ := c.ProcessIncoming(buf[:n])
+			pending = append(pending, buf[:n]...)
+			out, appData, unconsumed, _ := c.ProcessIncoming(pending)
+			pending = pending[len(pending)-unconsumed:]
 			if 0 < len(out) {
 				raw.Write(out)
 			}

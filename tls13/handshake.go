@@ -28,8 +28,8 @@ var hrrRandom = [32]byte{
 // handshake message arriving at a client-role ConnT -- feedHandshake
 // fails the connection outright, rather than calling this, for one
 // too large to reassemble. Ported from process_handshake_msg.
-func (core *ConnT) processClientHandshakeMsg(hsType byte, body []byte) {
-	switch hsType {
+func (core *ConnT) processClientHandshakeMsg(body []byte) {
+	switch core.hsType {
 
 	case hsServerHello:
 		if core.state != stateWaitSH {
@@ -76,25 +76,6 @@ func (core *ConnT) processClientHandshakeMsg(hsType byte, body []byte) {
 		// Arrives after the handshake and is ignored: there is no
 		// resumption here, so a ticket is something to store and
 		// never use.
-
-	case hsKeyUpdate:
-		// Handled rather than ignored. A server that sends one has
-		// already switched its own keys, so ignoring it means
-		// every subsequent record fails to decrypt.
-		if core.state != stateEstablished {
-			core.fail("tls13: early KeyUpdate")
-			return
-		}
-		UpdateTrafficSecret(&core.serverAPSecret)
-		core.rxKey, core.rxIV = TrafficKeys(core.serverAPSecret)
-		core.rxSeq = 0
-		// request_update == 1 asks us to rekey our side too.
-		if 1 <= len(body) && body[0] == 1 {
-			core.sendHandshake(hsKeyUpdate, []byte{0})
-			UpdateTrafficSecret(&core.clientAPSecret)
-			core.txKey, core.txIV = TrafficKeys(core.clientAPSecret)
-			core.txSeq = 0
-		}
 
 	default:
 		// Unknown handshake types are hashed and skipped rather
@@ -213,17 +194,15 @@ func (core *ConnT) handleServerHello(msg []byte) {
 	early := EarlySecret()
 	core.handshakeSecret = HandshakeSecret(early, shared)
 
-	// The transcript hash is taken as a SNAPSHOT: the running
+	// The transcript hash is taken as a snapshot: the running
 	// transcript has to keep accumulating for the messages still to
 	// come.
-	snapshot := core.transcript
-	th := ([32]byte)(snapshot.Sum())
+	th := ([32]byte)(core.transcript.Sum())
 
 	core.clientHSSecret = DeriveSecret(core.handshakeSecret, "c hs traffic", th)
 	core.serverHSSecret = DeriveSecret(core.handshakeSecret, "s hs traffic", th)
 
-	core.rxKey, core.rxIV = TrafficKeys(core.serverHSSecret)
-	core.rxSeq = 0
+	TrafficKeys(core.serverHSSecret, &core.rx)
 	core.rxEncrypted = true
 
 	core.state = stateWaitEncrypted
@@ -487,8 +466,7 @@ func (core *ConnT) handleServerFinished(msg []byte) {
 	// message -- and by now this message is already in the running
 	// hash, header and all. That is why thPreMsg exists: it was
 	// copied before the header went in.
-	snapshot := core.thPreMsg
-	thBefore := ([32]byte)(snapshot.Sum())
+	thBefore := ([32]byte)(core.thPreMsg.Sum())
 
 	expect := Finished(core.serverHSSecret, thBefore)
 	if !constantTimeEqual(expect[:], msg) {
@@ -510,18 +488,14 @@ func (core *ConnT) handleServerFinished(msg []byte) {
 	// Application secrets come from the transcript THROUGH the
 	// server Finished -- which is now current, since it was added
 	// before this function ran.
-	snapshot2 := core.transcript
-	thAfter := ([32]byte)(snapshot2.Sum())
+	thAfter := ([32]byte)(core.transcript.Sum())
 
 	core.masterSecret = MasterSecret(core.handshakeSecret)
-	core.clientAPSecret = DeriveSecret(core.masterSecret, "c ap traffic", thAfter)
-	core.serverAPSecret = DeriveSecret(core.masterSecret, "s ap traffic", thAfter)
 
 	// The client's own Finished is sent under the HANDSHAKE keys and
 	// covers the same transcript, so it has to go out before the
 	// transmit keys are switched.
-	core.txKey, core.txIV = TrafficKeys(core.clientHSSecret)
-	core.txSeq = 0
+	TrafficKeys(core.clientHSSecret, &core.tx)
 	core.txEncrypted = true
 
 	// The requested client Certificate (plus the CertificateVerify
@@ -554,8 +528,7 @@ func (core *ConnT) handleServerFinished(msg []byte) {
 		return
 	}
 
-	snapshot3 := core.transcript
-	thFin := ([32]byte)(snapshot3.Sum())
+	thFin := ([32]byte)(core.transcript.Sum())
 
 	verify := Finished(core.clientHSSecret, thFin)
 	core.sendHandshake(hsFinished, verify[:])
@@ -563,10 +536,10 @@ func (core *ConnT) handleServerFinished(msg []byte) {
 		return
 	}
 
-	core.txKey, core.txIV = TrafficKeys(core.clientAPSecret)
-	core.txSeq = 0
-	core.rxKey, core.rxIV = TrafficKeys(core.serverAPSecret)
-	core.rxSeq = 0
+	core.clientAPSecret = DeriveSecret(core.masterSecret, "c ap traffic", thAfter)
+	TrafficKeys(core.clientAPSecret, &core.tx)
+	core.serverAPSecret = DeriveSecret(core.masterSecret, "s ap traffic", thAfter)
+	TrafficKeys(core.serverAPSecret, &core.rx)
 
 	// NOW the chain's trust, with our own flight already on the
 	// wire -- see this function's own comment for why here and not

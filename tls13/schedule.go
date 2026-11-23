@@ -108,10 +108,24 @@ func MasterSecret(handshake [HashLen]byte) [HashLen]byte {
 	return hkdfExtract(d[:], zerosHashLen[:])
 }
 
+// trafficKeysT bundles the key, IV, and sequence number used to
+// protect records in one direction (rx or tx). ConnT holds two,
+// core.rx and core.tx; TrafficKeys fills one in, and sealRecord/
+// openRecord take a pointer to one instead of three separate
+// key/iv/seq parameters.
+type trafficKeysT struct {
+	key [KeyLen]byte
+	iv  [IVLen]byte
+	seq uint64
+}
+
 // TrafficKeys derives a record-protection key and IV from a traffic
-// secret: key = ExpandLabel(secret, "key", "", KeyLen), iv =
-// ExpandLabel(secret, "iv", "", IVLen). Ported from tls_traffic_keys.
-func TrafficKeys(secret [HashLen]byte) (key [KeyLen]byte, iv [IVLen]byte) {
+// secret into out: out.key = ExpandLabel(secret, "key", "", KeyLen),
+// out.iv = ExpandLabel(secret, "iv", "", IVLen). It also zeroes
+// out.seq, since every call site immediately starts that direction's
+// sequence number over at 0 when switching keys. Ported from
+// tls_traffic_keys.
+func TrafficKeys(secret [HashLen]byte, out *trafficKeysT) {
 	k, err := ExpandLabel(secret, "key", nil, KeyLen)
 	if err != nil {
 		panic("tlsschedule: TrafficKeys: " + err.Error())
@@ -120,7 +134,9 @@ func TrafficKeys(secret [HashLen]byte) (key [KeyLen]byte, iv [IVLen]byte) {
 	if err != nil {
 		panic("tlsschedule: TrafficKeys: " + err.Error())
 	}
-	return ([KeyLen]byte)(k), ([IVLen]byte)(v)
+	out.key = ([KeyLen]byte)(k)
+	out.iv = ([IVLen]byte)(v)
+	out.seq = 0
 }
 
 // Finished computes a Finished message's verify_data: HMAC(finishedKey,

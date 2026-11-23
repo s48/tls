@@ -91,11 +91,14 @@ func main() {
 	}
 
 	sentRequest := false
+	var pending []byte
 	buf := make([]byte, 4096)
 	for conn.Status() != tls13.StatusClosed {
 		n, readErr := raw.Read(buf)
 		if 0 < n {
-			out, appData, err := conn.ProcessIncoming(buf[:n])
+			pending = append(pending, buf[:n]...)
+			out, appData, unconsumed, err := conn.ProcessIncoming(pending)
+			pending = pending[len(pending)-unconsumed:]
 			if 0 < len(out) {
 				_, writeErr := raw.Write(out)
 				if writeErr != nil {
