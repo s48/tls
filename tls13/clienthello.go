@@ -31,10 +31,10 @@ var clientHelloSuffix = []byte{
 // buildClientHello writes the ClientHello body (everything after the
 // 4-byte handshake header) into w. Ported from tls.c's
 // build_client_hello.
-func buildClientHello(core *ConnT, w *wireWriterT) {
+func buildClientHello(core *ConnT, w *writeBufferT) {
 
 	w.u16(0x0303) // legacy_version, always TLS 1.2 here
-	w.bytes(core.clientRandom[:])
+	w.Write(core.clientRandom[:])
 
 	// A 32-byte legacy_session_id, plus the dummy ChangeCipherSpec
 	// sent after this (see Start), is "middlebox compatibility mode"
@@ -42,8 +42,8 @@ func buildClientHello(core *ConnT, w *wireWriterT) {
 	// like a TLS 1.2 resumption to middleboxes that would otherwise
 	// drop it.
 	w.u8(32)
-	w.bytes(core.sessionID[:])
+	w.Write(core.sessionID[:])
 
-	w.bytes(clientHelloSuffix)
-	w.bytes(core.pub[:]) // key_share's public key, the last bytes of the message
+	w.Write(clientHelloSuffix)
+	w.Write(core.pub[:]) // key_share's public key, the last bytes of the message
 }

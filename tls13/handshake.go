@@ -12,6 +12,18 @@ import (
 	"tls13/internal/x509"
 )
 
+// -- shared wire constants (extensions, groups, suites) --------------
+
+const (
+	extSupportedGroups     = 10
+	extSignatureAlgorithms = 13
+	extSupportedVersions   = 43
+	extKeyShare            = 51
+
+	groupX25519   = 0x001d
+	suiteChaCha20 = 0x1303
+)
+
 // The fixed random value a server puts in ServerHello.random to mean
 // HelloRetryRequest (RFC 8446 section 4.1.3). Without this check an
 // HRR is parsed as a ServerHello, its "key share" is a group
@@ -97,9 +109,25 @@ func allZero(b []byte) bool {
 	return true
 }
 
+// constantTimeEqual reports whether a and b are equal, in time
+// independent of where they first differ -- ported from Monocypher's
+// crypto_verify32 (used here for comparing a Finished message's
+// verify_data, not from crypto/subtle, since this package avoids
+// stdlib crypto/* in production code).
+func constantTimeEqual(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	var v byte
+	for i := range a {
+		v |= a[i] ^ b[i]
+	}
+	return v == 0
+}
+
 // handleServerHello ported from tls.c's handle_server_hello.
 func (core *ConnT) handleServerHello(msg []byte) {
-	r := newWireReader(msg)
+	r := newReadBuffer(msg)
 	r.u16() // legacy_version
 	random := r.bytes(32)
 	if r.over {

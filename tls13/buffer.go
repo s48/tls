@@ -1,7 +1,5 @@
 package tls13
 
-import "errors"
-
 // The largest record body; the largest handshake message either side
 // ever BUILDS (ClientHello, ServerHello, EncryptedExtensions,
 // CertificateRequest, and our own small self-signed Certificate/
@@ -16,52 +14,93 @@ const (
 	maxCert   = 12288
 )
 
-// bufferT is a bounded, append-only byte accumulator with a fixed
-// capacity and no backing-array growth -- matching the C's
-// no-allocation embedded discipline as a hard structural bound. It is
-// used for record-body and handshake-message reassembly (one buffer
-// for every incoming handshake message type, Certificate included)
-// across possibly-many Feed calls.
-//
-// Every place in this package that needs one of these buffers holds
-// it as a `bufferT`, never as the concrete type below, so a different
-// implementation (e.g. one backed by a growable slice) could be
-// substituted later without touching the handshake/record logic.
-type bufferT interface {
-	Reset()
-	Write(p []byte) (n int, err error)
-	Bytes() []byte
-	Len() int
-	Cap() int
-}
-
-var errBufferFull = errors.New("tls13: buffer full")
-
-// fixedBufT is the only implementation of bufferT: a view over a
-// fixed-size array supplied by its owner. ConnT holds one backing
-// array per buffer it needs (record body, handshake-message body)
-// and wraps each in a fixedBufT once at construction -- the array
-// itself never moves or grows for the connection's lifetime.
-type fixedBufT struct {
-	data []byte // fixed length for the life of this buffer
+// writeBufferT is a bounds-checked byte accumulator over a caller-supplied,
+// fixed-size backing array -- ported from tls.c's wbuf_t, and doing
+// double duty as that C type and as tls.c's incoming-message
+// reassembly buffer, which were two separate Go types here until they
+// were merged. A write past the end sets `over` rather than panicking
+// or growing, mirroring the C's behavior of silently refusing the
+// write and letting the caller check `over` once at the end. Reset
+// lets one buffer be reused across many messages -- needed for
+// handshake-message reassembly (ConnT.hsBody), where the same buffer
+// is reset and rewritten once per incoming message; every other use
+// builds exactly one message per fresh instance.
+type writeBufferT struct {
+	data []byte
 	n    int
+	over bool
 }
 
-func newFixedBuf(backing []byte) *fixedBufT {
-	return &fixedBufT{data: backing}
+func newWriteBuffer(backing []byte) *writeBufferT {
+	return &writeBufferT{data: backing}
 }
 
-func (b *fixedBufT) Reset() { b.n = 0 }
+func (b *writeBufferT) Reset() {
+	b.n = 0
+	b.over = false
+}
 
-func (b *fixedBufT) Write(p []byte) (int, error) {
+func (b *writeBufferT) Write(p []byte) {
 	if len(b.data) < b.n+len(p) {
-		return 0, errBufferFull
+		b.over = true
+		return
 	}
 	copy(b.data[b.n:], p)
 	b.n += len(p)
-	return len(p), nil
 }
 
-func (b *fixedBufT) Bytes() []byte { return b.data[:b.n] }
-func (b *fixedBufT) Len() int      { return b.n }
-func (b *fixedBufT) Cap() int      { return len(b.data) }
+func (b *writeBufferT) u8(v byte) {
+	if len(b.data) < b.n+1 {
+		b.over = true
+		return
+	}
+	b.data[b.n] = v
+	b.n++
+}
+
+func (b *writeBufferT) u16(v uint16) {
+	b.u8(byte(v >> 8))
+	b.u8(byte(v))
+}
+
+func (b *writeBufferT) Bytes() []byte { return b.data[:b.n] }
+func (b *writeBufferT) Len() int      { return b.n }
+func (b *writeBufferT) Cap() int      { return len(b.data) }
+
+// readBufferT is a bounds-checked byte reader -- ported from tls.c's
+// rbuf_t. A read past the end sets `over` and returns a zero value
+// rather than panicking.
+type readBufferT struct {
+	buf  []byte
+	at   int
+	over bool
+}
+
+func newReadBuffer(b []byte) *readBufferT {
+	return &readBufferT{buf: b}
+}
+
+func (r *readBufferT) u8() byte {
+	if len(r.buf) < r.at+1 {
+		r.over = true
+		return 0
+	}
+	v := r.buf[r.at]
+	r.at++
+	return v
+}
+
+func (r *readBufferT) u16() uint16 {
+	hi := r.u8()
+	return uint16(hi)<<8 | uint16(r.u8())
+}
+
+func (r *readBufferT) bytes(n int) []byte {
+	if n < 0 || len(r.buf) < r.at+n {
+		r.over = true
+		return nil
+	}
+	p := r.buf[r.at : r.at+n]
+	r.at += n
+	return p
+}

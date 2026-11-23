@@ -218,7 +218,7 @@ type ConnT struct {
 	// for the largest of them (maxCert: a real certificate chain
 	// routinely exceeds every other message here by a wide margin). --
 	hsBodyArr   [maxCert]byte
-	hsBody      bufferT
+	hsBody      *writeBufferT
 	hsHeader    [4]byte
 	hsHeaderLen int
 	hsInBody    bool
@@ -278,7 +278,7 @@ func NewServer(certDER [][]byte, seed [32]byte) *ConnT {
 // backing array. Called by both New and NewServer, identically -- the
 // one piece of their construction that never differed.
 func (core *ConnT) init() {
-	core.hsBody = newFixedBuf(core.hsBodyArr[:])
+	core.hsBody = newWriteBuffer(core.hsBodyArr[:])
 }
 
 // SetVerify configures certificate-chain verification of the SERVER's
@@ -362,14 +362,14 @@ func (core *ConnT) Start() ([]byte, error) {
 	core.transcript = *sha256.New()
 
 	var bodyArr [maxHSMsg]byte
-	w := newWireWriter(bodyArr[:])
+	w := newWriteBuffer(bodyArr[:])
 	buildClientHello(core, w)
 	if w.over {
 		core.fail("tls13: ClientHello did not fit")
 		return core.drainOut(), core.err
 	}
 
-	core.sendHandshake(hsClientHello, w.bytesWritten())
+	core.sendHandshake(hsClientHello, w.Bytes())
 	if core.Failed() {
 		return core.drainOut(), core.Err()
 	}

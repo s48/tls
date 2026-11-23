@@ -71,7 +71,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 		return
 	}
 
-	r := newWireReader(body)
+	r := newReadBuffer(body)
 	r.u16()     // legacy_version, ignored
 	r.bytes(32) // client random; already in the transcript via feedHandshake
 
@@ -191,13 +191,13 @@ func (core *ConnT) handleClientHello(body []byte) {
 	}
 
 	var shBodyArr [maxHSMsg]byte
-	w := newWireWriter(shBodyArr[:])
+	w := newWriteBuffer(shBodyArr[:])
 	buildServerHello(core, w, serverRandom, sessionID)
 	if w.over {
 		core.fail("tls13: ServerHello did not fit")
 		return
 	}
-	core.sendHandshake(hsServerHello, w.bytesWritten())
+	core.sendHandshake(hsServerHello, w.Bytes())
 	if core.Failed() {
 		return
 	}
@@ -219,13 +219,13 @@ func (core *ConnT) handleClientHello(body []byte) {
 
 	// -- EncryptedExtensions --
 	var eeBodyArr [maxHSMsg]byte
-	w2 := newWireWriter(eeBodyArr[:])
+	w2 := newWriteBuffer(eeBodyArr[:])
 	buildEncryptedExtensions(w2)
 	if w2.over {
 		core.fail("tls13: EncryptedExtensions did not fit")
 		return
 	}
-	core.sendHandshake(hsEncryptedExtensions, w2.bytesWritten())
+	core.sendHandshake(hsEncryptedExtensions, w2.Bytes())
 	if core.Failed() {
 		return
 	}
@@ -396,21 +396,21 @@ var serverHelloSuffix = []byte{
 // buildClientHello's shape; echoes the client's legacy_session_id,
 // which (unlike everything after it) is the peer's choice, not ours,
 // so it can't be folded into serverHelloSuffix.
-func buildServerHello(core *ConnT, w *wireWriterT, serverRandom [32]byte, sessionID []byte) {
+func buildServerHello(core *ConnT, w *writeBufferT, serverRandom [32]byte, sessionID []byte) {
 	w.u16(0x0303) // legacy_version, always TLS 1.2 here
-	w.bytes(serverRandom[:])
+	w.Write(serverRandom[:])
 
 	w.u8(byte(len(sessionID)))
-	w.bytes(sessionID)
+	w.Write(sessionID)
 
-	w.bytes(serverHelloSuffix)
-	w.bytes(core.pub[:]) // key_share's public key, the last bytes of the message
+	w.Write(serverHelloSuffix)
+	w.Write(core.pub[:]) // key_share's public key, the last bytes of the message
 }
 
 // buildEncryptedExtensions writes the EncryptedExtensions body: always
 // an empty extensions list. No ALPN (this server never speaks HTTP)
 // and nothing else this project negotiates belongs here.
-func buildEncryptedExtensions(w *wireWriterT) {
+func buildEncryptedExtensions(w *writeBufferT) {
 	w.u16(0) // extensions: length 0
 }
 
@@ -432,9 +432,8 @@ var errCertificateTooLarge = errors.New("certificate message too large")
 // buildCertificateMsg builds a Certificate message body (RFC 8446
 // section 4.4.2) for certs (leaf first), each with a zero-length
 // per-entry extensions list. Every length here is known before any
-// byte is written, so this builds the message directly rather than
-// through wireWriterT's two-pass length-patching (which only handles
-// 16-bit lengths; this message's list/entry lengths are 24-bit).
+// byte is written, so this builds the message directly, in a slice of
+// exactly the right size, rather than through a writeBufferT.
 func buildCertificateMsg(certs [][]byte) ([]byte, error) {
 	total := 1 + 3 // certificate_request_context length (0) + certificate_list length
 	for _, c := range certs {
