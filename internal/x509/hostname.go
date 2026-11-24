@@ -7,14 +7,11 @@ func lc(c byte) byte {
 	return c
 }
 
-// nameMatches is a case-insensitive comparison of a SAN dNSName entry
-// against host, where the entry may begin with a whole-label
-// wildcard. Ported from zeitlos's x509.c name_matches.
+// nameMatches is a case-insensitive comparison of a SAN dNSName, which
+// may begin with a whole-label wildcard, against host. Ported from
+// zeitlos.
 func nameMatches(pat []byte, host string) bool {
-	// An embedded NUL is the classic certificate-confusion attack:
-	// "www.bank.com\0.attacker.com" is one string to a parser that
-	// respects the length and another to anything using C string
-	// functions. Refused outright rather than truncated.
+	// An embedded NUL is the classic certificate-confusion attack.
 	for _, b := range pat {
 		if b == 0 {
 			return false
@@ -56,10 +53,8 @@ func nameMatches(pat []byte, host string) bool {
 			}
 		}
 
-		// "*.com" must not match "anything.com". Requiring at least
-		// two dots in the remainder means the wildcard sits under a
-		// registrable name rather than under a public suffix. A
-		// heuristic that errs toward refusing.
+		// "*.com" must not match "anything.com". Requiring two dots in the
+		// rest is a heuristic that errs toward refusing.
 		dots := 0
 		for i := 0; i < len(suffix); i++ {
 			if suffix[i] == '.' {

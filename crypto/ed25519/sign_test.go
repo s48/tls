@@ -7,16 +7,8 @@ import (
 	"testing"
 )
 
-// Covers the same message-length shapes as RFC 8032 section 7.1's
-// named test vectors (empty, 1 octet, 2 octets), using random
-// 32-byte seeds rather than hand-transcribed RFC hex: this project's
-// own history has repeatedly caught transcription errors in
-// hand-copied hex (confirmed again while writing this very test --
-// two of three RFC seeds pasted in from memory came out an odd
-// number of hex digits long). The expected public key and signature
-// are computed independently via stdlib crypto/ed25519 at test time,
-// which is the actual cross-check that matters here, not the
-// specific seed value.
+// Random seeds with the message lengths of RFC 8032 section 7.1's
+// vectors, checked against stdlib.
 func TestRFC8032Vectors(t *testing.T) {
 	cases := []struct {
 		name string

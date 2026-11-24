@@ -1,11 +1,7 @@
 // Command smoketest is the Go equivalent of scripts/smoketest.sh: it
-// builds cmd/tlsserver and cmd/tlsclient, runs the server with its
-// own certificate and a CA that verifies the client's, and runs the
-// client the same way for the server's -- full mutual TLS over the
-// CA-based PKI certs/ holds (see cmd/gencerts). Confirms a real
-// handshake and HTTP exchange over an actual OS socket, not just
-// in-process tests. Must be run from the repo root, so that the
-// "certs/..." paths below resolve.
+// builds tlsserver and tlsclient and runs one against the other, over a
+// real socket, with the certificates in certs/. Run it from the repo
+// root.
 package main
 
 import (
@@ -68,9 +64,7 @@ func run() error {
 		server.Wait()
 	}()
 
-	// The server prints its listening address only AFTER net.Listen
-	// succeeds, so reading this line off its stdout is itself the
-	// readiness check -- no sleep-and-hope needed.
+	// The server prints this once it is listening.
 	err = waitListening(serverOut)
 	if err != nil {
 		return fmt.Errorf("wait for tlsserver: %w", err)
@@ -95,8 +89,7 @@ func run() error {
 	return nil
 }
 
-// waitListening scans r (the server's stdout) for the "listening on"
-// line cmd/tlsserver prints once net.Listen succeeds.
+// waitListening waits for the server's "listening on" line.
 func waitListening(r io.Reader) error {
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {

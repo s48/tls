@@ -1,6 +1,5 @@
-// Package sha512 is a from-scratch port of the SHA-512 compression function
-// used by Monocypher (sw/ext/monocypher/monocypher-ed25519.c,
-// crypto_sha512_*), for use where Go's crypto/sha512 may not be used.
+// Package sha512 implements SHA-512 (FIPS 180-4). Ported from
+// Monocypher.
 package sha512
 
 import "encoding/binary"
@@ -8,9 +7,7 @@ import "encoding/binary"
 const Size = 64
 const BlockSize = 128
 
-// DigestT is a plain value struct: copying it by value (snapshot := *d)
-// yields an independent, correct hash state, which the TLS transcript code
-// relies on.
+// DigestT is a plain value: copying one snapshots the hash state.
 type DigestT struct {
 	h     [8]uint64
 	buf   [BlockSize]byte
@@ -27,9 +24,8 @@ var StdIV = [8]uint64{
 
 func New() *DigestT { return NewWithState(StdIV) }
 
-// NewWithState starts a DigestT from a custom initial hash-state vector
-// instead of the standard SHA-512 IV, mirroring how the C sha384.c reuses
-// crypto_sha512_ctx with a different IV.
+// NewWithState starts a DigestT from a different initial value, for
+// SHA-384.
 func NewWithState(h [8]uint64) *DigestT {
 	return &DigestT{h: h}
 }
@@ -65,8 +61,7 @@ func (d *DigestT) Write(p []byte) (int, error) {
 	return total, nil
 }
 
-// Sum returns the current hash without modifying the receiver's state, so
-// further Writes may follow, unlike the C's destructive crypto_sha512_final.
+// Sum returns the current digest without modifying d.
 func (d *DigestT) Sum() []byte {
 	work := *d // by-value copy: finalize on the copy, leave d untouched
 

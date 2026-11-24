@@ -133,10 +133,7 @@ func TestAgreementWithStdlib(t *testing.T) {
 	}
 }
 
-// BenchmarkX25519 measures one full X25519 call -- the Montgomery
-// ladder end to end, not just the underlying field multiply (see
-// crypto/bignum's own BenchmarkMulModOld/BenchmarkMulModMont for
-// that number in isolation).
+// BenchmarkX25519 measures a whole X25519 call.
 func BenchmarkX25519(b *testing.B) {
 	var scalar, point [32]byte
 	rand.Read(scalar[:])

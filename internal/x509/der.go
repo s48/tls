@@ -1,13 +1,10 @@
-// This file is a strict DER/X.690 TLV reader, a direct port of
-// zeitlos's der.c/der.h. The rules below are stricter than the
-// specification requires; each one closes a historical class of TLS
-// certificate-parsing bug:
+// A strict DER reader. Views are slices of the caller's buffer, and
+// nesting is walked by the caller rather than by recursion. Refused:
 //
-//   - No allocation: every view is a slice into the caller's buffer.
-//   - No recursion: nesting is walked with explicit cursors by the caller.
-//   - Indefinite lengths are refused (BER, not DER).
-//   - Non-minimal lengths, and leading zero bytes in a length, are refused.
-//   - High-tag-number form (tags above 30) is refused; X.509 uses none.
+//  - indefinite lengths (BER, not DER)
+//  - non-minimal lengths, and leading zero bytes in a length
+//  - the high-tag-number form, which X.509 does not use
+
 package x509
 
 import (
@@ -36,22 +33,18 @@ const (
 	TagRepeat      = 0xFF // When matching, repeat the previous tag.
 )
 
-// Ctx returns the tag for context-specific, constructed [n], as X.509 uses
-// it (e.g. extensions, SPKI algorithm parameters).
+// Ctx returns the tag for context-specific, constructed [n].
 func Ctx(n byte) byte { return 0xA0 | n }
 
-// CtxPrimitive returns the tag for context-specific, primitive [n]; SAN
-// entries (dNSName, etc.) are these.
+// CtxPrimitive returns the tag for context-specific, primitive [n].
 func CtxPrimitive(n byte) byte { return 0x80 | n }
 
-// MaxLen is the largest single value accepted, and therefore the largest
-// certificate: 2^24 rather than 2^32 so every length computation here is
-// provably free of overflow, and because a 16MB certificate is not one.
+// MaxLen is the largest value accepted. It keeps length computations
+// free of overflow.
 const MaxLen = 1 << 24
 
-// readHeader reads the identifier and length from the front of in, without
-// modifying in. hdr is the header size in bytes; bodyLen is the content
-// length. ok is false on any malformation.
+// readHeader reads the tag and length at the front of in. hdr is the
+// size of the header and bodyLen that of the contents.
 func readHeader(in []byte) (tag byte, hdr int, bodyLen int, ok bool) {
 	if len(in) < 2 {
 		return 0, 0, 0, false
@@ -61,9 +54,7 @@ func readHeader(in []byte) (tag byte, hdr int, bodyLen int, ok bool) {
 	tag = in[i]
 	i++
 
-	// The high-tag-number form (low five bits all set) means the tag
-	// continues into following octets. X.509 uses no such tag, so this is
-	// refused rather than parsed.
+	// High-tag-number form.
 	if tag&0x1F == 0x1F {
 		return 0, 0, 0, false
 	}
@@ -87,9 +78,8 @@ func readHeader(in []byte) (tag byte, hdr int, bodyLen int, ok bool) {
 	default:
 		n := int(l & 0x7F)
 
-		// A length needing more than three octets would exceed MaxLen
-		// anyway, and refusing here means the accumulation below cannot
-		// overflow rather than being checked afterwards.
+		// Would exceed MaxLen. Refused here so that the accumulation below
+		// cannot overflow.
 		if 3 < n {
 			return 0, 0, 0, false
 		}
@@ -106,8 +96,7 @@ func readHeader(in []byte) (tag byte, hdr int, bodyLen int, ok bool) {
 			i++
 		}
 
-		// DER requires the shortest form: anything under 128 must have
-		// used the single-octet form.
+		// DER requires the shortest form.
 		if length < 0x80 {
 			return 0, 0, 0, false
 		}
@@ -125,10 +114,8 @@ func readHeader(in []byte) (tag byte, hdr int, bodyLen int, ok bool) {
 	return tag, i, length, true
 }
 
-// Next reads one TLV from the front of *in, advancing it past the whole
-// element. tag receives the identifier octet; body a view of the contents
-// only. Returns false on any malformation, at which point *in is left
-// unmodified so a caller can report where it stopped.
+// Next reads one TLV from the front of *in and advances past it. If it
+// is malformed, Next returns false and leaves *in unmodified.
 func Next(in *[]byte, tag *byte, body *[]byte) bool {
 	t, hdr, length, ok := readHeader(*in)
 	if !ok {
@@ -154,13 +141,8 @@ func Expect(in *[]byte, tag byte, body *[]byte) bool {
 	return true
 }
 
-// ExpectRaw is like Expect, but also returns a view of the entire element,
-// header included.
-//
-// X.509 needs this in two places that both matter: the signature covers the
-// encoded tbsCertificate byte for byte, and a DN is compared between issuer
-// and subject as encoded bytes. Re-encoding either from a parse is how a
-// chain stops linking up.
+// ExpectRaw is like Expect, but also returns the entire element, header
+// included, for things that are signed or compared as encoded.
 func ExpectRaw(in *[]byte, tag byte, body, whole *[]byte) bool {
 	got, hdr, length, ok := readHeader(*in)
 	if !ok {
@@ -185,34 +167,17 @@ func Skip(in *[]byte) bool {
 // Done is true when nothing is left.
 func Done(v []byte) bool { return len(v) == 0 }
 
-// TLVT is one parsed DER element: Whole is the entire element as
-// encoded (tag, length, and contents); Body is the contents alone.
+// TLVT is one DER element: Whole is all of it, and Body just the
+// contents.
 type TLVT struct {
 	Tag   byte
 	Body  []byte
 	Whole []byte
 }
 
-// ParseTLVs parses body -- the contents of a SEQUENCE or SET -- into
-// its sibling elements, one TLV per element, in order. It refuses a
-// malformed element exactly as Next does, and since it stops only
-// once nothing is left, there is no separate "trailing data" check
-// to remember alongside it: anything in body that didn't fit
-// together as whole elements is caught here.
-//
-// If any tags are given, the result must have exactly these tags, in
-// this order (see Tags), or ParseTLVs itself returns an error --
-// folding the shape check into the parse for the common case of a
-// SEQUENCE whose fields are fixed, so a caller with a fixed shape in
-// mind needs only one call and one error check instead of a
-// ParseTLVs/Tags pair.
-//
-// Parsing a whole SEQUENCE up front like this, rather than reading
-// one element at a time with Next/Expect as its fields are needed,
-// turns a fixed-shape SEQUENCE's field check into this single call
-// and a direct index, instead of a chain of Expect calls each
-// carrying its own save-and-restore for a field that might be
-// missing.
+// ParseTLVs parses body, the contents of a SEQUENCE or SET, into its
+// elements. It returns an error if any is malformed, or, when tags are
+// given, if they do not match (see Tags).
 func ParseTLVs(body []byte, tags ...byte) ([]TLVT, error) {
 	var out []TLVT
 	rest := body
@@ -235,9 +200,7 @@ func ParseTLVs(body []byte, tags ...byte) ([]TLVT, error) {
 }
 
 // Tags reports whether tlvs has exactly these tags, in this order.
-// Most callers get this check for free from ParseTLVs; Tags itself
-// is for the rest -- a sub-slice of an already-parsed result, as
-// tbsCertificate's six required fields are checked here.
+// TagRepeat and TagStop are special; see their definitions.
 func Tags(tlvs []TLVT, tags ...byte) bool {
 	tagsLen := len(tags)
 	if tagsLen == 0 {
@@ -277,23 +240,21 @@ func Tags(tlvs []TLVT, tags ...byte) bool {
 	return true
 }
 
-// Uint decodes a non-negative INTEGER that fits in 32 bits. It refuses
-// negatives, the non-minimal encodings DER forbids, and anything too large.
+// Uint decodes a non-negative INTEGER that fits in 32 bits.
 func Uint(v []byte) (uint32, bool) {
 	if len(v) == 0 {
 		return 0, false
 	}
 
-	// The top bit of the first octet is the sign. Negative integers exist
-	// in DER and have no meaning in any field this reads.
+	// The top bit of the first octet is the sign.
 	if v[0]&0x80 != 0 {
 		return 0, false
 	}
 
 	i := 0
 
-	// A single leading zero is the padding that keeps a large positive
-	// value from looking negative; two is non-minimal.
+	// One leading zero may be needed to keep the value positive; otherwise
+	// it is non-minimal.
 	if 1 < len(v) && v[0] == 0 && v[1]&0x80 == 0 {
 		return 0, false
 	}
@@ -317,11 +278,8 @@ func OIDIs(v, oid []byte) bool {
 	return bytes.Equal(v, oid)
 }
 
-// BitString returns a BIT STRING's payload, with the unused-bits octet
-// removed. It refuses a non-zero unused-bit count and an empty bit string:
-// every bit string in a certificate this reads is a whole number of bytes,
-// and an empty one is either malformed or a zero-length "signature" that
-// must never be handed to a verifier as if it were real.
+// BitString returns a BIT STRING's payload. It refuses an empty one and
+// one that is not a whole number of bytes.
 func BitString(v []byte) ([]byte, bool) {
 	if len(v) < 2 {
 		return nil, false

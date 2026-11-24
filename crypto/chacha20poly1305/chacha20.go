@@ -1,15 +1,10 @@
-// Package chacha20poly1305 ports the ChaCha20 stream cipher, the Poly1305
-// one-time authenticator, and the RFC 8439 ChaCha20-Poly1305 AEAD
-// construction from Monocypher (monocypher.c), a public-domain/CC0 C
-// reference implementation. The algorithms, limb representations and
-// construction details are preserved as Monocypher implements them, not
-// reimplemented independently from the RFCs.
+// Package chacha20poly1305 implements the ChaCha20-Poly1305 AEAD (RFC
+// 8439). It is a port of Monocypher's implementation.
 package chacha20poly1305
 
 import "encoding/binary"
 
-// The 16-byte ASCII constant "expand 32-byte k", as four little-endian
-// 32-bit words (monocypher.c's chacha20_constant, loaded via load32_le_buf).
+// "expand 32-byte k" as four little-endian 32-bit words.
 const (
 	constant0 = 0x61707865
 	constant1 = 0x3320646e
@@ -22,8 +17,7 @@ func storeLE32(b []byte, v uint32) { binary.LittleEndian.PutUint32(b, v) }
 
 func rotl32(x uint32, n uint) uint32 { return x<<n | x>>(32-n) }
 
-// quarterRound ports monocypher.c's QUARTERROUND macro exactly (rotate
-// amounts 16, 12, 8, 7).
+// quarterRound is the ChaCha quarter round.
 func quarterRound(a, b, c, d *uint32) {
 	*a += *b
 	*d = rotl32(*d^*a, 16)
@@ -35,8 +29,7 @@ func quarterRound(a, b, c, d *uint32) {
 	*b = rotl32(*b^*c, 7)
 }
 
-// chachaRounds ports monocypher.c's chacha20_rounds: 20 rounds as 10
-// double-rounds (4 column quarter-rounds, then 4 diagonal quarter-rounds).
+// chachaRounds does 20 rounds, as 10 column/diagonal double rounds.
 func chachaRounds(out, in *[16]uint32) {
 	t := *in
 	for i := 0; i < 10; i++ {
@@ -52,11 +45,9 @@ func chachaRounds(out, in *[16]uint32) {
 	*out = t
 }
 
-// chacha20DJB ports monocypher.c's crypto_chacha20_djb: the "DJB" variant
-// with an 8-byte nonce and a 64-bit block counter. len(dst) determines how
-// many bytes of keystream are produced. If src is nil, dst receives the raw
-// keystream (as if XORed with an all-zero plaintext); otherwise len(src)
-// must equal len(dst) and dst receives src XOR keystream.
+// chacha20DJB is ChaCha20 with an 8-byte nonce and a 64-bit counter.
+// dst receives src XOR the keystream, or just the keystream if src is
+// nil. Otherwise their lengths must match.
 func chacha20DJB(dst, src []byte, key [32]byte, nonce [8]byte, ctr uint64) {
 	var input [16]uint32
 	input[0], input[1], input[2], input[3] = constant0, constant1, constant2, constant3
@@ -104,13 +95,9 @@ func chacha20DJB(dst, src []byte, key [32]byte, nonce [8]byte, ctr uint64) {
 	}
 }
 
-// ChaCha20IETF ports monocypher.c's crypto_chacha20_ietf: the IETF variant
-// with a 12-byte nonce and a 32-bit counter (RFC 8439). The first 4 bytes of
-// nonce are folded into the high 32 bits of the 64-bit DJB counter, exactly
-// as the C does, and the remaining 8 bytes become the DJB nonce.
-//
-// len(dst) determines the amount of keystream produced; if src is nil, dst
-// receives the raw keystream, otherwise len(src) must equal len(dst).
+// ChaCha20IETF is ChaCha20 with a 12-byte nonce and a 32-bit counter
+// (RFC 8439). The first 4 bytes of the nonce become the high half of
+// the DJB counter. dst and src are as for chacha20DJB.
 func ChaCha20IETF(dst, src []byte, key [32]byte, nonce [12]byte, counter uint32) {
 	bigCtr := uint64(counter) + uint64(loadLE32(nonce[0:4]))<<32
 	chacha20DJB(dst, src, key, ([8]byte)(nonce[4:12]), bigCtr)

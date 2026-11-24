@@ -59,11 +59,7 @@ func TestParseTLVsMalformedElement(t *testing.T) {
 }
 
 func TestParseTLVsTrailingGarbageIsMalformed(t *testing.T) {
-	// A well-formed INTEGER followed by bytes that don't form a
-	// second whole element (a length claiming more bytes than
-	// remain) -- this is the "trailing data" case that a caller
-	// used to check separately with Done; here it's just another
-	// way for an element to fail to parse.
+	// Trailing data: a second element whose length is too long.
 	body := []byte{0x02, 0x01, 0x05, 0x04, 0x05, 'a', 'b'}
 	_, err := ParseTLVs(body)
 	if err == nil {
@@ -71,9 +67,7 @@ func TestParseTLVsTrailingGarbageIsMalformed(t *testing.T) {
 	}
 }
 
-// TestParseTLVsWithExpectedTags confirms the combined form -- tags
-// given directly to ParseTLVs -- accepts a matching shape and
-// refuses a mismatched one, without a separate Tags call.
+// ParseTLVs with tags accepts a matching shape and refuses others.
 func TestParseTLVsWithExpectedTags(t *testing.T) {
 	body := []byte{
 		0x02, 0x01, 0x05, // INTEGER 5
@@ -101,7 +95,7 @@ func TestParseTLVsWithExpectedTags(t *testing.T) {
 		t.Error("ParseTLVs accepted a long expected-tag list")
 	}
 
-	// No tags given at all: the old, unchecked form still works.
+	// Without tags, nothing is checked.
 	_, err = ParseTLVs(body)
 	if err != nil {
 		t.Errorf("ParseTLVs with no expected tags: unexpected error: %v", err)

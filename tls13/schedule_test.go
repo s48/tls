@@ -26,13 +26,8 @@ func hexArray32(t *testing.T, s string) [32]byte {
 	return ([32]byte)(b)
 }
 
-// Synthetic, fixed inputs matching
-// /tmp/.../scratchpad/tlsschedule_proto.py exactly: a Python
-// reimplementation of RFC 8446's key schedule, written independently
-// from the spec text rather than by reading this Go package, used to
-// generate every expected value below. Matching at each intermediate
-// step (not just the final secret) means a bug that happens to cancel
-// out at the end can't hide.
+// Fixed inputs. The expected values below came from an independent
+// Python implementation of the RFC 8446 key schedule.
 func syntheticInputs(t *testing.T) (transcriptSH, transcriptSF, ecdhe [32]byte) {
 	t.Helper()
 	transcriptSH = sha256.Sum256([]byte("synthetic-transcript-through-serverhello"))
@@ -117,22 +112,15 @@ func TestFullScheduleAgainstIndependentPrototype(t *testing.T) {
 	}
 }
 
-// TestDerivedStepIsPresent confirms the Derived() empty-transcript-hash
-// step between early secret and handshake secret is actually being
-// applied: a naive HKDF-Extract(early, ecdhe) with no Derived() step
-// in between gives a different, wrong answer. If this package
-// accidentally skipped (or double-applied) that step, HandshakeSecret
-// would equal — or at least not provably differ by this mechanism
-// from — the naive computation; this test pins the real bug class
-// down directly rather than only via the end-to-end vector above.
+// TestDerivedStepIsPresent checks that the step between the early and
+// handshake secrets is not skipped.
 func TestDerivedStepIsPresent(t *testing.T) {
 	_, _, ecdhe := syntheticInputs(t)
 	early := EarlySecret()
 
 	hs := HandshakeSecret(early, ecdhe)
 
-	// The independent prototype's "WRONG (no derived) hs" value: a
-	// plain HKDF-Extract(early, ecdhe) with no Derived() step at all.
+	// HKDF-Extract(early, ecdhe), without the "derived" step.
 	wrongHS := hexArray32(t, "5fdcc0e72e501ef84edaecc80b8e83d8907fdc3a44759d8182cb4b864e6cd639")
 	if hs == wrongHS {
 		t.Fatalf("HandshakeSecret matches the no-Derived()-step computation — the Derived() step is missing")
@@ -187,8 +175,7 @@ func TestNonceConstruction(t *testing.T) {
 		t.Fatalf("Nonce(iv, 1) = %x, want %x", n1, want1)
 	}
 
-	// A non-trivial sequence number: hand-computed big-endian XOR into
-	// the low 8 bytes.
+	// Hand-computed.
 	seq := uint64(0x0102030405060708)
 	n := Nonce(iv, seq)
 	want := iv

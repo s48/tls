@@ -2,11 +2,9 @@ package chacha20poly1305
 
 import "encoding/binary"
 
-// lockAuth ports monocypher.c's lock_auth: the Poly1305 MAC over
-// (ad, zero-padding to 16, ciphertext, zero-padding to 16, 8-byte LE
-// ad_size, 8-byte LE text_size), per RFC 8439 section 2.8. Pad marks the
-// boundary after each of ad and cipherText instead of this function
-// hashing a zero slice itself.
+// lockAuth is the Poly1305 MAC over ad and cipherText, each zero-padded
+// to 16 bytes, followed by their 8-byte little-endian lengths (RFC 8439
+// section 2.8).
 func lockAuth(key []byte, ad, cipherText []byte) [16]byte {
 	p := NewPoly1305(key)
 	p.Hash(ad)
@@ -20,9 +18,7 @@ func lockAuth(key []byte, ad, cipherText []byte) [16]byte {
 	return p.Result()
 }
 
-// constantTimeEqual16 ports monocypher.c's crypto_verify16: a branchless,
-// constant-time comparison (never short-circuits on the first differing
-// byte, unlike reflect.DeepEqual/bytes.Equal).
+// constantTimeEqual16 compares without branching on the contents.
 func constantTimeEqual16(a, b [16]byte) bool {
 	var v byte
 	for i := 0; i < 16; i++ {
@@ -31,14 +27,8 @@ func constantTimeEqual16(a, b [16]byte) bool {
 	return v == 0
 }
 
-// Seal implements the RFC 8439 ChaCha20-Poly1305 AEAD construction, exactly
-// as Monocypher's crypto_aead_write builds it for a single IETF-nonce
-// record: the one-time Poly1305 key is the first 32 bytes of the ChaCha20
-// keystream at counter 0, the ciphertext is produced starting at counter 1,
-// and the tag covers (ad, ciphertext) via lockAuth. Unlike
-// crypto_aead_write, there is no internal rekeying step, since each call
-// here is independent (TLS 1.3 derives a fresh nonce per record from the
-// sequence number, rather than chaining keys across writes).
+// Seal encrypts plaintext. The Poly1305 key is the start of the
+// keystream at counter 0, and the ciphertext starts at counter 1.
 func Seal(key [32]byte, nonce [12]byte, ad, plaintext []byte) (ciphertext []byte, tag [16]byte) {
 	var authKey [64]byte
 	ChaCha20IETF(authKey[:], nil, key, nonce, 0)
@@ -49,9 +39,8 @@ func Seal(key [32]byte, nonce [12]byte, ad, plaintext []byte) (ciphertext []byte
 	return ciphertext, tag
 }
 
-// Open is Seal's inverse, mirroring crypto_aead_read: it recomputes the tag
-// before decrypting, compares it in constant time, and returns (nil, false)
-// without ever producing unauthenticated plaintext on mismatch.
+// Open is Seal's inverse. It checks the tag before decrypting and
+// returns (nil, false) on a mismatch.
 func Open(key [32]byte, nonce [12]byte, ad, ciphertext []byte, tag [16]byte) ([]byte, bool) {
 	var authKey [64]byte
 	ChaCha20IETF(authKey[:], nil, key, nonce, 0)

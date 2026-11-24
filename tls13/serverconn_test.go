@@ -1,11 +1,6 @@
 package tls13_test
 
-// Tests this repo's own server (a server-role ConnT) against this
-// repo's own client (a client-role ConnT) -- the inverse of
-// conn_test.go, which tests this repo's client against a reference
-// crypto/tls server. dialClient,
-// pumpClient, and pumpUntil are defined in conn_test.go and reused
-// here unchanged, since both files are the same package.
+// Tests of the server against our own client.
 
 import (
 	"bytes"
@@ -19,10 +14,7 @@ import (
 	ourtls "tls13/tls13"
 )
 
-// newSelfSignedIdentity generates a fresh self-signed Ed25519 server
-// identity for "localhost" and parses it with this package's own
-// x509.Parse, for tests that need the leaf (to build a trustingRootFinder
-// for it) or want to hand the raw DER+seed to NewServer.
+// newSelfSignedIdentity generates an identity for "localhost".
 func newSelfSignedIdentity(t *testing.T) (certDER [][]byte, seed [32]byte, leaf *ix509.CertificateT) {
 	t.Helper()
 	id, err := selfsigned.Generate("localhost", time.Now().Unix())
@@ -36,13 +28,9 @@ func newSelfSignedIdentity(t *testing.T) (certDER [][]byte, seed [32]byte, leaf 
 	return [][]byte{id.CertDER}, id.Seed, leaf
 }
 
-// serveEchoOnce runs one server-role ConnT to completion over raw, reading
-// in chunkSize-sized pieces (0 means a generous default): handshake,
-// then read one application-data message and echo it back prefixed
-// with "echo:". mTLS is mandatory, so clientFindRoot (SetClientVerify's
-// own second argument) is required, not optional. Returns the
-// server's Err() if it failed (including an mTLS failure), nil
-// otherwise.
+// serveEchoOnce runs a server over raw, reading chunkSize bytes at a
+// time (0 means a default): the handshake, then one echo. It returns
+// the server's error, if it failed.
 func serveEchoOnce(t *testing.T, raw net.Conn, certDER [][]byte, seed [32]byte, chunkSize int, clientFindRoot ourtls.RootFinderT) error {
 	t.Helper()
 
@@ -97,11 +85,9 @@ func serveEchoOnce(t *testing.T, raw net.Conn, certDER [][]byte, seed [32]byte, 
 	return nil
 }
 
-// listenAndServeOurServer starts a one-shot server-role ConnT on an
-// ephemeral localhost port, echoing one message (see serveEchoOnce).
-// Returns the address, a WaitGroup the caller should Wait on, and a
-// channel that receives the server's final error (nil on success)
-// once it's done.
+// listenAndServeOurServer starts serveEchoOnce on localhost. It returns
+// the address, a WaitGroup to wait on, and a channel for the server's
+// error.
 func listenAndServeOurServer(t *testing.T, certDER [][]byte, seed [32]byte, chunkSize int, clientFindRoot ourtls.RootFinderT) (addr string, wg *sync.WaitGroup, serverErr <-chan error) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -127,8 +113,7 @@ func listenAndServeOurServer(t *testing.T, certDER [][]byte, seed [32]byte, chun
 	return ln.Addr().String(), wg, errCh
 }
 
-// TestServerHandshakeAndEcho runs a full handshake between this
-// repo's own client and its new server, then a Write/echo round trip.
+// TestServerHandshakeAndEcho runs a handshake and one echo.
 func TestServerHandshakeAndEcho(t *testing.T) {
 	certDER, seed, leaf := newSelfSignedIdentity(t)
 	clientCertDER, clientSeed, clientLeaf := newSelfSignedIdentity(t)
@@ -170,11 +155,8 @@ func TestServerHandshakeAndEcho(t *testing.T) {
 	wg.Wait()
 }
 
-// TestServerHandshakeSmallChunks repeats the handshake feeding the
-// SERVER 1 byte, then 7 bytes, at a time -- exercising the server's
-// own record and handshake-message reassembly loops across many
-// small Feed calls, the same way conn_test.go's
-// TestHandshakeSmallChunks already does for the client.
+// TestServerHandshakeSmallChunks feeds the server 1 byte, then 7 bytes,
+// at a time.
 func TestServerHandshakeSmallChunks(t *testing.T) {
 	for _, chunk := range []int{1, 7} {
 		chunk := chunk
@@ -207,13 +189,8 @@ func TestServerHandshakeSmallChunks(t *testing.T) {
 	}
 }
 
-// buildRawClientHello hand-builds a minimal, otherwise-valid
-// ClientHello record (TLS record header + handshake header + body)
-// with one aspect deliberately wrong, to exercise a server-role
-// ConnT's handleClientHello's rejection paths directly. This
-// package (tls13_test) has no access to tls13's own unexported
-// builders/constants, so the bytes are constructed from the public
-// wire format directly rather than by calling into the package.
+// buildRawClientHello builds a minimal ClientHello record, possibly
+// with something wrong. This package cannot use tls13's own builders.
 func buildRawClientHello(suite uint16, includeSupportedVersions, includeX25519KeyShare bool) []byte {
 	body := []byte{0x03, 0x03}               // legacy_version
 	body = append(body, make([]byte, 32)...) // random
@@ -242,10 +219,7 @@ func buildRawClientHello(suite uint16, includeSupportedVersions, includeX25519Ke
 	return rec
 }
 
-// TestServerRejectsMalformedClientHello checks that a ClientHello
-// missing the one group this server accepts, offering the wrong
-// cipher suite, or omitting supported_versions each make the server
-// fail cleanly (no HelloRetryRequest, no panic) rather than establish.
+// ClientHellos the server cannot accept must make it fail cleanly.
 func TestServerRejectsMalformedClientHello(t *testing.T) {
 	cases := []struct {
 		name                     string
@@ -275,17 +249,9 @@ func TestServerRejectsMalformedClientHello(t *testing.T) {
 	}
 }
 
-// TestServerAnswersCloseNotifyBeforeClosing confirms the server
-// replies with its own close_notify upon receiving the client's,
-// before transitioning to closed -- the same discipline a client-role
-// ConnT already follows, now checked from the server's side. Checked
-// by watching the raw wire from the client's vantage point (did anything at all
-// come back after we sent close_notify) rather than by instrumenting
-// the server's own send count: the client's Finished and its
-// close_notify can arrive close enough together that a single Feed
-// call on the server advances it from established to closed in one
-// step, so counting sends between two separate readUntil phases on
-// the server side is racy in a way that watching the wire is not.
+// TestServerAnswersCloseNotifyBeforeClosing checks for the server's
+// close_notify on the wire. Watching the server instead would be racy,
+// as the client's Finished and close_notify may arrive together.
 func TestServerAnswersCloseNotifyBeforeClosing(t *testing.T) {
 	certDER, seed, leaf := newSelfSignedIdentity(t)
 	clientCertDER, clientSeed, clientLeaf := newSelfSignedIdentity(t)
@@ -319,16 +285,9 @@ func TestServerAnswersCloseNotifyBeforeClosing(t *testing.T) {
 	wg.Wait()
 }
 
-// TestMTLSClientCertNotTrusted configures the server to recognize no
-// root at all, so the client's self-signed identity -- though
-// presented and signed correctly -- never anchors to anything the
-// server trusts. The server must fail (checked on s's side, via the
-// error channel listenAndServeOurServer returns) -- the client's own
-// Established()/Failed() say nothing about this: a side's own
-// post-Finished checks (the CA chain, on the client's side verifying
-// the SERVER; equally here, the server verifying the CLIENT) run
-// after that side's Finished is already on the wire, so a failure
-// there is local to whichever side detects it.
+// TestMTLSClientCertNotTrusted checks that the server rejects an
+// untrusted client. The client may have established by then, so the
+// error is checked on the server.
 func TestMTLSClientCertNotTrusted(t *testing.T) {
 	certDER, seed, leaf := newSelfSignedIdentity(t)
 	clientCertDER, clientSeed, _ := newSelfSignedIdentity(t)
@@ -352,11 +311,8 @@ func TestMTLSClientCertNotTrusted(t *testing.T) {
 	}
 }
 
-// TestServerFailsWithoutClientVerifyConfigured confirms the server
-// refuses a real ClientHello outright if SetClientVerify was never
-// called -- mTLS is mandatory, the same way Start on a client-role
-// ConnT refuses without SetVerify/SetClientCert (conn_test.go's own
-// TestStartRefusesWithoutAuthConfigured).
+// The server must refuse a ClientHello if SetClientVerify was not
+// called.
 func TestServerFailsWithoutClientVerifyConfigured(t *testing.T) {
 	certDER, seed, leaf := newSelfSignedIdentity(t)
 	clientCertDER, clientSeed, _ := newSelfSignedIdentity(t)

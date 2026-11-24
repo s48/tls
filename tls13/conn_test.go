@@ -1,10 +1,6 @@
 package tls13_test
 
-// End-to-end tests against a real crypto/tls TLS 1.3 server -- the
-// one place stdlib crypto/tls is used in this repository, exactly as
-// the approved plan allows, to exercise this package's handshake and
-// record layer against an independent implementation rather than only
-// against itself.
+// End-to-end tests of the client against a crypto/tls server.
 
 import (
 	"bytes"
@@ -25,11 +21,9 @@ import (
 	ourtls "tls13/tls13"
 )
 
-// newSelfSignedServer builds a self-signed, CA:true ECDSA P-256
-// certificate for "localhost" and a *tls.Config offering only what
-// this client supports (TLS_CHACHA20_POLY1305_SHA256 / x25519), plus
-// this package's own parse of the certificate (a findRoot callback
-// needs to hand a *ix509.CertificateT back to chainverify).
+// newSelfSignedServer builds a self-signed ECDSA P-256 CA certificate
+// for "localhost", and a config that offers only what this client
+// supports.
 func newSelfSignedServer(t *testing.T) (cfg *tls.Config, leaf *ix509.CertificateT) {
 	t.Helper()
 
@@ -67,11 +61,7 @@ func newSelfSignedServer(t *testing.T) (cfg *tls.Config, leaf *ix509.Certificate
 		CurvePreferences: []tls.CurveID{tls.X25519},
 		MinVersion:       tls.VersionTLS13,
 		MaxVersion:       tls.VersionTLS13,
-		// mTLS is mandatory: a client ConnT always presents a
-		// certificate, so this reference server must ask for one.
-		// RequireAnyClientCert accepts whatever is presented without
-		// its own CA check -- this file has no reason to also stand
-		// up a CA for the client side.
+		// mTLS is mandatory. This accepts any client certificate.
 		ClientAuth: tls.RequireAnyClientCert,
 	}
 
@@ -83,8 +73,7 @@ func newSelfSignedServer(t *testing.T) (cfg *tls.Config, leaf *ix509.Certificate
 	return cfg, parsed
 }
 
-// trustingRootFinder recognizes exactly leaf as a root (it is
-// self-signed, so its Issuer equals its own Subject).
+// trustingRootFinder recognizes only leaf, which is self-signed.
 func trustingRootFinder(leaf *ix509.CertificateT) func(issuerDN []byte) (*ix509.CertificateT, bool) {
 	return func(issuerDN []byte) (*ix509.CertificateT, bool) {
 		if bytes.Equal(issuerDN, leaf.Subject) {
@@ -97,21 +86,14 @@ func trustingRootFinder(leaf *ix509.CertificateT) func(issuerDN []byte) (*ix509.
 // noRootFinder recognizes nothing.
 func noRootFinder(issuerDN []byte) (*ix509.CertificateT, bool) { return nil, false }
 
-// serverEcho runs one TLS 1.3 server connection: handshake, read one
-// message, write "echo:"+message, then close.
+// serverEcho runs one connection: it reads one message and echoes it.
 func serverEcho(t *testing.T, raw net.Conn, cfg *tls.Config) {
 	t.Helper()
 	sc := tls.Server(raw, cfg)
 	defer sc.Close()
 
-	// Set before Handshake, not just before Read: a client that
-	// fails its own peer-verification now does so before ever
-	// sending its half of mTLS's Certificate/CertificateVerify/
-	// Finished flight (verification happens as soon as its
-	// Certificate arrives, not deferred to after its own Finished
-	// goes out), so a real peer's Handshake call blocks waiting for
-	// bytes that are never coming unless it has a deadline of its
-	// own -- see TestUntrustedRootBlocksApplicationData.
+	// Set before Handshake, so that a client that fails without answering
+	// cannot block it.
 	sc.SetReadDeadline(time.Now().Add(10 * time.Second))
 	err := sc.Handshake()
 	if err != nil {
@@ -130,9 +112,7 @@ func serverEcho(t *testing.T, raw net.Conn, cfg *tls.Config) {
 	}
 }
 
-// listenAndServe starts a one-shot TLS server on an ephemeral
-// localhost port and returns a function to connect a plain TCP
-// client to it, plus a WaitGroup the caller should Wait on once done.
+// listenAndServe starts a one-shot TLS server on localhost.
 func listenAndServe(t *testing.T, cfg *tls.Config) (addr string, wg *sync.WaitGroup) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -155,19 +135,16 @@ func listenAndServe(t *testing.T, cfg *tls.Config) (addr string, wg *sync.WaitGr
 	return ln.Addr().String(), wg
 }
 
-// pumpClient reads from raw in chunkSize-sized pieces (0 means a
-// generous default) and feeds each piece to c, writing back whatever
-// ProcessIncoming returns and appending any application data to
-// received (if not nil), until c establishes, fails, or closes, or a
-// read fails (e.g. on timeout or EOF).
+// pumpClient reads from raw, size chunkSize at a time (0 means a
+// default), and passes it to c until the handshake ends or a read
+// fails. Application data goes to received, if not nil.
 func pumpClient(c *ourtls.ConnT, raw net.Conn, received *bytes.Buffer, chunkSize int) {
 	pumpUntil(c, raw, received, chunkSize, func() bool {
 		return c.Status() != ourtls.StatusHandshaking
 	})
 }
 
-// pumpUntil is pumpClient's general form: it keeps reading/feeding
-// until done reports true or a read fails.
+// pumpUntil is pumpClient, but until done returns true.
 func pumpUntil(c *ourtls.ConnT, raw net.Conn, received *bytes.Buffer, chunkSize int, done func() bool) {
 	size := chunkSize
 	if size <= 0 {
@@ -176,9 +153,7 @@ func pumpUntil(c *ourtls.ConnT, raw net.Conn, received *bytes.Buffer, chunkSize 
 	var pending []byte
 	buf := make([]byte, size)
 	for !done() {
-		// 10s, not 2-3s: under go test -race, an mTLS flight's extra
-		// signing/verification work occasionally pushes a single read
-		// past a shorter deadline -- observed directly, not a guess.
+		// Shorter deadlines have failed under go test -race.
 		raw.SetReadDeadline(time.Now().Add(10 * time.Second))
 		n, err := raw.Read(buf)
 		if 0 < n {
@@ -198,12 +173,8 @@ func pumpUntil(c *ourtls.ConnT, raw net.Conn, received *bytes.Buffer, chunkSize 
 	}
 }
 
-// dialClient dials addr and wraps the connection in a tls13.ConnT
-// (client role), configured with clientCertDER/clientSeed as its own
-// identity -- mTLS
-// is mandatory, so every dialed client needs one. received is where
-// the caller should look for application data pumpClient/pumpUntil
-// collects via ProcessIncoming.
+// dialClient dials addr and makes a client for the connection. received
+// is for passing to pumpClient or pumpUntil.
 func dialClient(t *testing.T, addr, host string, clientCertDER [][]byte, clientSeed [32]byte) (c *ourtls.ConnT, raw net.Conn, received *bytes.Buffer) {
 	t.Helper()
 	raw, err := net.Dial("tcp", addr)
@@ -218,8 +189,7 @@ func dialClient(t *testing.T, addr, host string, clientCertDER [][]byte, clientS
 	return c, raw, received
 }
 
-// TestHandshakeAndEcho runs a full handshake, a Send, and checks the
-// server's echo arrives through ProcessIncoming's returned appData.
+// TestHandshakeAndEcho runs a handshake and one echo.
 func TestHandshakeAndEcho(t *testing.T) {
 	cfg, leaf := newSelfSignedServer(t)
 	addr, wg := listenAndServe(t, cfg)
@@ -261,9 +231,8 @@ func TestHandshakeAndEcho(t *testing.T) {
 	wg.Wait()
 }
 
-// TestHandshakeSmallChunks repeats the handshake feeding the client
-// 1 byte, then 7 bytes, at a time -- exercising record and
-// handshake-message reassembly across many small Feed calls.
+// TestHandshakeSmallChunks feeds the client 1 byte, then 7 bytes, at a
+// time.
 func TestHandshakeSmallChunks(t *testing.T) {
 	for _, chunk := range []int{1, 7} {
 		chunk := chunk
@@ -307,11 +276,8 @@ func stringChunk(n int) string {
 	}
 }
 
-// TestUntrustedRootBlocksApplicationData uses a root store that
-// recognizes nothing, so the chain verification run after the
-// client's Finished must fail -- confirming the connection never
-// reaches a state where Write or inbound application data would be
-// accepted.
+// TestUntrustedRootBlocksApplicationData checks that the connection is
+// unusable if the server's chain is not trusted.
 func TestUntrustedRootBlocksApplicationData(t *testing.T) {
 	cfg, _ := newSelfSignedServer(t)
 	addr, wg := listenAndServe(t, cfg)
@@ -340,10 +306,7 @@ func TestUntrustedRootBlocksApplicationData(t *testing.T) {
 	wg.Wait()
 }
 
-// TestStartRefusesWithoutAuthConfigured checks Start's guard: both
-// SetVerify and SetClientCert must be called before Start -- mutual
-// authentication is mandatory in both directions -- or it refuses
-// before sending anything.
+// Start must refuse unless SetVerify and SetClientCert were called.
 func TestStartRefusesWithoutAuthConfigured(t *testing.T) {
 	c := ourtls.New("localhost")
 

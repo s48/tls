@@ -80,10 +80,7 @@ func TestSumNonDestructive(t *testing.T) {
 	}
 }
 
-// TestSnapshot verifies the by-value-copy property the TLS transcript
-// trick depends on: a copy of a *DigestT's value, taken mid-stream, must
-// be unaffected by further Writes to the original, and must itself
-// still produce the correct digest for the data it had seen at copy time.
+// TestSnapshot checks that a copied DigestT is independent.
 func TestSnapshot(t *testing.T) {
 	d := New()
 	d.Write([]byte("first part "))
@@ -113,7 +110,6 @@ func TestSnapshot(t *testing.T) {
 	}
 }
 
-// TestAgainstStdlib cross-checks against crypto/sha256 in test code only.
 func TestAgainstStdlib(t *testing.T) {
 	r := rand.New(rand.NewSource(42))
 	for i := 0; i < 200; i++ {

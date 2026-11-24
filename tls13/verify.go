@@ -1,21 +1,14 @@
-// This file validates an X.509 certificate chain against a hostname,
-// a notion of "now", and a trusted root store. Ported from zeitlos's
-// verify.c/verify.h.
+// Certificate chain validation. In order:
 //
-// What is checked, in order:
-//  1. The leaf matches the hostname, before any signature work.
+//  1. The leaf matches the hostname (server chains only).
 //  2. Every certificate is within its validity dates.
 //  3. Each certificate is issued by the next, each issuer is a usable
-//     CA, and each signature verifies, anchoring at the first
-//     certificate whose issuer the root store recognizes.
+//     CA, and each signature verifies, up to the first certificate
+//     whose issuer is a trusted root.
 //
-// What is deliberately not checked (same as the C): no revocation, no
-// name/policy constraints, no chain reordering or path building. RSA
-// signatures are not supported at all.
-//
-// Unlike the C, there is no per-host verification-result cache: that
-// existed only to amortize signature checks that cost tens of seconds
-// on embedded hardware, and a chain verify here costs microseconds.
+// Not supported: revocation, name and policy constraints, reordering or
+// path building, and RSA signatures.
+
 package tls13
 
 import (
@@ -28,34 +21,25 @@ import (
 	"tls13/internal/x509"
 )
 
-// MaxChain bounds how many certificates a single verification will
-// walk. Real chains are two or three; five leaves room for a
-// cross-signed intermediate without letting a peer make this walk
-// unbounded. Matches zeitlos's VERIFY_MAX_CHAIN.
+// MaxChain bounds how many certificates a chain may have. Real chains
+// have two or three.
 const MaxChain = 5
 
-// RootFinderT looks up a trusted root whose Subject equals issuerDN
-// (compared byte for byte, as encoded) and returns it if found.
+// RootFinderT returns the trusted root whose encoded Subject equals
+// issuerDN, if there is one.
 type RootFinderT func(issuerDN []byte) (*x509.CertificateT, bool)
 
-// VerifyChain checks chain (leaf-first raw DER certificates, as a TLS
-// server sends them) against host and now (Unix seconds; 0 means the
-// clock is not set, which is treated as a failure, not as license to
-// skip date checks), using findRoot to locate a trust anchor.
-//
-// It returns nil only if the chain is valid for host at now and
-// terminates at a certificate findRoot recognizes.
+// VerifyChain checks chain (raw DER, leaf first) for host at now, in
+// Unix seconds, with trust anchored in findRoot. A now of 0 means the
+// clock is not set, and fails.
 func VerifyChain(chain [][]byte, host string, now int64, findRoot RootFinderT) error {
 	parsed, err := parseChain(chain)
 	if err != nil {
 		return err
 	}
 
-	// The leaf must be for the host we asked for. Checked FIRST,
-	// before any signature work: a certificate that is perfectly
-	// valid for another domain is the likeliest thing an attacker
-	// has, and there is no reason to spend signature verifications
-	// discovering it.
+	// Checked before any signature work, as a valid certificate for another
+	// domain is the likeliest thing an attacker has.
 	if !parsed[0].MatchesHost(host) {
 		return errors.New("the certificate is not valid for this host")
 	}
@@ -63,9 +47,7 @@ func VerifyChain(chain [][]byte, host string, now int64, findRoot RootFinderT) e
 	return verifyChainTrust(parsed, now, findRoot)
 }
 
-// VerifyClientChain is VerifyChain without the hostname check, for a
-// server authenticating a client certificate during mTLS -- a client
-// identity has no hostname to match against.
+// VerifyClientChain is VerifyChain without the hostname check.
 func VerifyClientChain(chain [][]byte, now int64, findRoot RootFinderT) error {
 	parsed, err := parseChain(chain)
 	if err != nil {
@@ -74,8 +56,7 @@ func VerifyClientChain(chain [][]byte, now int64, findRoot RootFinderT) error {
 	return verifyChainTrust(parsed, now, findRoot)
 }
 
-// parseChain bounds-checks and parses chain (leaf-first raw DER
-// certificates), shared by VerifyChain and VerifyClientChain.
+// parseChain parses the certificates in chain.
 func parseChain(chain [][]byte) ([]*x509.CertificateT, error) {
 	n := len(chain)
 	if n == 0 {
@@ -96,15 +77,9 @@ func parseChain(chain [][]byte) ([]*x509.CertificateT, error) {
 	return parsed, nil
 }
 
-// verifyChainTrust checks dates and walks the signature chain to a
-// trust anchor findRoot recognizes. Shared by VerifyChain and
-// VerifyClientChain, which differ only in whether a hostname is
-// checked first.
+// verifyChainTrust checks dates and walks the chain to a trust anchor.
 func verifyChainTrust(parsed []*x509.CertificateT, now int64, findRoot RootFinderT) error {
-	// now == 0 means the caller has no trustworthy clock. That is
-	// NOT a reason to skip the check: an expired certificate is the
-	// normal state of a certificate whose key has since been
-	// compromised.
+	// Without a clock, an expired certificate would be accepted.
 	if now == 0 {
 		return errors.New("the system clock is not set, so certificate dates cannot be checked")
 	}
@@ -118,12 +93,9 @@ func verifyChainTrust(parsed []*x509.CertificateT, now int64, findRoot RootFinde
 		}
 	}
 
-	// Walk the chain, anchoring as early as possible: at each step,
-	// ask the root store whether it already trusts this
-	// certificate's issuer. If it does, that is the end of the
-	// chain — verify this one against the root and ignore whatever
-	// else the server sent. The trust anchor is the one in the local
-	// store, not whatever the server chose to append after it.
+	// Anchor as early as possible: if the root store knows this
+	// certificate's issuer, check against that root and ignore whatever
+	// else was sent.
 	for i, c := range parsed {
 		if 0 < i {
 			// parsed[i] is being used as a CA for parsed[i-1].
@@ -139,24 +111,19 @@ func verifyChainTrust(parsed []*x509.CertificateT, now int64, findRoot RootFinde
 
 		root, found := lookupRoot(findRoot, c.Issuer)
 		if !found {
-			// Not anchorable here. Continue only if there is another
-			// certificate that claims to have issued this one.
+			// Not anchorable here, so the next certificate has to be the
+			// issuer.
 			if len(parsed) <= i+1 {
 				return errors.New("the certificate chain does not lead to a known root")
 			}
 			if !x509.IssuedBy(c, parsed[i+1]) {
-				// Servers do send chains out of order, or with
-				// unrelated certificates included. Reordering them
-				// is something a full implementation does; saying
-				// so plainly is what this one does.
 				return errors.New("the certificate chain is not in order")
 			}
 			continue
 		}
 
-		// Anchored. The root must still be a usable, unexpired CA,
-		// and must actually have signed this certificate — a
-		// matching issuer name proves nothing on its own.
+		// The root must be usable and must actually have signed this
+		// certificate; a matching name proves nothing.
 		if !root.ValidAt(now) {
 			return errors.New("the trusted root for this chain has expired")
 		}
@@ -181,15 +148,11 @@ func lookupRoot(findRoot RootFinderT, issuerDN []byte) (*x509.CertificateT, bool
 	return findRoot(issuerDN)
 }
 
-// caUsable reports whether c looks like a usable CA for signing the
-// certificate depthBelow links below it.
+// caUsable checks that c may sign the certificate depthBelow links
+// below it.
 func caUsable(c *x509.CertificateT, depthBelow int) error {
-	// RFC 5280 4.2.1.9: a v3 CA certificate must carry
-	// basicConstraints with cA true. A certificate without it is an
-	// end-entity certificate, and treating one as a CA is the single
-	// most damaging X.509 bug there is — it lets anyone with a valid
-	// certificate for any domain mint certificates for every other
-	// domain.
+	// RFC 5280 section 4.2.1.9. Without this check, anyone with a valid
+	// certificate for any domain could issue them for every other domain.
 	if !c.HasBasicConstraints || !c.IsCA {
 		return errors.New("a certificate in the chain is used as a CA but is not one")
 	}
@@ -199,9 +162,7 @@ func caUsable(c *x509.CertificateT, depthBelow int) error {
 		return errors.New("a CA in the chain is not permitted to sign certificates")
 	}
 
-	// pathLenConstraint counts the non-self-issued CAs that may
-	// follow. depthBelow is how many links sit between this CA and
-	// the leaf.
+	// pathLenConstraint counts the non-self-issued CAs that may follow.
 	if c.HasPathLen && c.PathLen+1 < uint32(depthBelow) {
 		return errors.New("chain is longer than a CA's pathLenConstraint allows")
 	}
@@ -209,8 +170,7 @@ func caUsable(c *x509.CertificateT, depthBelow int) error {
 	return nil
 }
 
-// signatureOK reports whether child is correctly signed by parent's
-// key.
+// signatureOK checks child's signature against parent's key.
 func signatureOK(child, parent *x509.CertificateT) error {
 	var hash []byte
 	switch child.SigAlg {
@@ -218,7 +178,7 @@ func signatureOK(child, parent *x509.CertificateT) error {
 		h := sha384.Sum384(child.TBS)
 		hash = h[:]
 	case x509.SigEd25519:
-		// Signs TBS directly, not a digest of it (RFC 8032).
+		// Signs TBS itself, not a hash of it.
 	default:
 		h := sha256.Sum256(child.TBS)
 		hash = h[:]
@@ -274,9 +234,7 @@ func ecdsaSplit(sig []byte) (r, s []byte, err error) {
 	if !x509.Expect(&body, x509.TagInteger, &s) {
 		return nil, nil, errors.New("no s")
 	}
-	// Anything after the two integers is not a signature this
-	// understands. Ignoring trailing bytes is how
-	// signature-malleability bugs get in.
+	// Ignoring trailing bytes invites signature malleability.
 	if !x509.Done(body) {
 		return nil, nil, errors.New("trailing bytes after ECDSA signature")
 	}

@@ -1,7 +1,5 @@
-// This file is the server-side handshake: reassembly, dispatch, and
-// the outbound flight (ServerHello through Finished), mirroring
-// handshake.go's role for the client. See the plan's section 2 for
-// the full step-by-step sequencing this follows.
+// The server side of the handshake.
+
 package tls13
 
 import (
@@ -14,12 +12,8 @@ import (
 	"tls13/internal/x509"
 )
 
-// processServerHandshakeMsg dispatches one fully reassembled
-// handshake message arriving at a server-role ConnT -- feedHandshake
-// fails the connection outright, rather than calling this, for one
-// too large to reassemble. Mirrors processClientHandshakeMsg
-// (handshake.go), but for the much smaller set of message types a
-// server ever receives.
+// processServerHandshakeMsg dispatches a handshake message received by
+// a server.
 func (core *ConnT) processServerHandshakeMsg(body []byte) {
 	switch {
 
@@ -40,15 +34,11 @@ func (core *ConnT) processServerHandshakeMsg(body []byte) {
 	}
 }
 
-// handleClientHello parses the ClientHello and, if it offers what
-// this server supports, runs the entire rest of the first flight:
-// ServerHello, EncryptedExtensions, CertificateRequest, Certificate,
-// CertificateVerify, and the server's own Finished. See the plan's
-// section 2 for why each key-switch happens exactly where it does.
+// handleClientHello checks the ClientHello and sends the server's whole
+// flight: ServerHello, EncryptedExtensions, CertificateRequest,
+// Certificate, CertificateVerify and Finished.
 func (core *ConnT) handleClientHello(body []byte) {
-	// mTLS is mandatory -- see conn.go's own header comment. Checked
-	// before anything else, the same way Start refuses before sending
-	// anything on a client ConnT if SetVerify was never called.
+	// mTLS is mandatory; see the package comment.
 	if !core.peerFindRootSet {
 		core.fail("tls13: SetClientVerify must be configured")
 		return
@@ -160,9 +150,8 @@ func (core *ConnT) handleClientHello(body []byte) {
 		return
 	}
 
-	// Required of any client that wants the server to authenticate
-	// with a certificate (RFC 8446 section 9.2), which is the only
-	// way this server does it -- and always with Ed25519.
+	// Required of any client that wants certificate authentication (RFC
+	// 8446 section 9.2). This server always signs with Ed25519.
 	if !gotSigAlgs {
 		core.abort(alertMissingExtension, "tls13: client sent no signature_algorithms")
 		return
@@ -181,8 +170,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 	core.pub = curve25519.X25519PublicKey(core.priv)
 	shared := curve25519.X25519(core.priv, ([32]byte)(peerKey))
 
-	// An all-zero shared secret means a peer public key in the small
-	// subgroup.
+	// See allZero.
 	if allZero(shared[:]) {
 		core.abort(alertIllegalParameter, "tls13: bad client key share")
 		return
@@ -211,16 +199,11 @@ func (core *ConnT) handleClientHello(body []byte) {
 		return
 	}
 
-	// -- handshake traffic secrets, same calls the client makes for
-	// its own ServerHello handling, sides swapped --
+	// -- handshake traffic secrets; both directions switch now --
 	th := ([32]byte)(core.transcript.Sum())
 	core.clientHSSecret = DeriveSecret(core.handshakeSecret, "c hs traffic", th)
 	core.serverHSSecret = DeriveSecret(core.handshakeSecret, "s hs traffic", th)
 
-	// Switch BOTH tx and rx to handshake keys now: unlike the client,
-	// which is mid-flight with the peer, the server's entire
-	// remaining first flight goes out with nothing expected back in
-	// between, so there is no reason to delay the rx switch.
 	TrafficKeys(core.serverHSSecret, &core.tx)
 	core.txEncrypted = true
 	TrafficKeys(core.clientHSSecret, &core.rx)
@@ -256,11 +239,8 @@ func (core *ConnT) handleClientHello(body []byte) {
 		return
 	}
 
-	// -- the transcript through Certificate is what CertificateVerify
-	// signs --
+	// -- CertificateVerify signs the transcript through Certificate --
 	thCerts := core.transcript.Sum()
-	// -- CertificateVerify: sign the same preamble the client already
-	// verifies, with the one key type this server supports --
 	preamble := certificateVerifyPreamble(thCerts, certVerifyContextServer)
 	sig := ed25519.Sign(core.ownCertSeed, preamble)
 	core.sendHandshake(hsCertificateVerify, buildCertificateVerifyMsg(sig))
@@ -276,33 +256,27 @@ func (core *ConnT) handleClientHello(body []byte) {
 		return
 	}
 
-	// -- application secrets, from the transcript through the
-	// server's OWN Finished (now current) --
+	// -- application secrets, from the transcript through our Finished --
 	thAfter := ([32]byte)(core.transcript.Sum())
 	core.masterSecret = MasterSecret(core.handshakeSecret)
 	core.clientAPSecret = DeriveSecret(core.masterSecret, "c ap traffic", thAfter)
 	core.serverAPSecret = DeriveSecret(core.masterSecret, "s ap traffic", thAfter)
 
-	// Switch TX ONLY to application keys: the client has not sent its
-	// Finished yet, so rx stays on handshake keys until it does.
+	// Only tx: the client's Finished will use the handshake keys.
 	TrafficKeys(core.serverAPSecret, &core.tx)
 
 	core.state = stateWaitCert
 }
 
-// handleClientFinished is the proof that the client holds the
-// handshake secret it was given, PLUS (mTLS being mandatory) that its
-// certificate verified. Mirrors the verification half of the
-// client-role handleServerFinished (handshake.go), sides swapped.
+// handleClientFinished verifies the client's Finished and that it
+// authenticated with a certificate.
 func (core *ConnT) handleClientFinished(msg []byte) {
 	if len(msg) != HashLen {
 		core.abort(alertDecodeError, "tls13: bad Finished length")
 		return
 	}
 
-	// verify_data covers the transcript up to but not including this
-	// message -- thPreMsg was snapshotted before this message's
-	// header went into the running hash, in feedHandshake.
+	// verify_data covers the transcript before this message.
 	thBefore := ([32]byte)(core.thPreMsg.Sum())
 
 	expect := Finished(core.clientHSSecret, thBefore)
@@ -313,11 +287,9 @@ func (core *ConnT) handleClientFinished(msg []byte) {
 
 	TrafficKeys(core.clientAPSecret, &core.rx)
 
-	// A client certificate is mandatory: an empty Certificate (the
-	// compliant way to decline) and a Certificate with no matching
-	// CertificateVerify both land here the same way -- one check for
-	// both. The chain itself, when there was one, was already
-	// verified back in handleClientCertificate.
+	// A client that declined, by sending an empty Certificate, ends up here
+	// with neither. The chain itself was verified in
+	// handleClientCertificate.
 	if !core.havePeerLeaf || !core.peerCertVerified {
 		core.abort(alertCertificateRequired, "tls13: client did not present a certificate")
 		return
@@ -328,15 +300,10 @@ func (core *ConnT) handleClientFinished(msg []byte) {
 	core.markEstablished()
 }
 
-// handleClientCertificate parses the client's Certificate message
-// (RFC 8446 section 4.4.2) and verifies the chain immediately,
-// mirroring the client-role handleCertificate (handshake.go; see its
-// own comment for why eagerly, and why the chain itself never has to
-// outlive this call) with one difference: an EMPTY chain is not a
-// parse failure here -- RFC 8446 lets a client decline a
-// CertificateRequest by sending one. Whether that's acceptable is
-// handleClientFinished's call, which enforces this server's "a
-// client certificate is required" policy.
+// handleClientCertificate parses the client's Certificate and verifies
+// its chain at once, as the chain is a view into the reassembly buffer.
+// An empty chain is a legal way to decline; handleClientFinished
+// rejects it.
 func (core *ConnT) handleClientCertificate(body []byte) {
 	chain, err := parseCertificateList(body)
 	if err != nil {
@@ -345,9 +312,7 @@ func (core *ConnT) handleClientCertificate(body []byte) {
 	}
 
 	if len(chain) == 0 {
-		// A compliant decline (see this function's header comment) --
-		// not a parse error. core.havePeerLeaf stays false, and there
-		// is no CertificateVerify to come.
+		// Declined, so there is no CertificateVerify to come.
 		core.state = stateWaitFinished
 		return
 	}
@@ -364,37 +329,22 @@ func (core *ConnT) handleClientCertificate(body []byte) {
 		return
 	}
 
-	// Only the public key, not the rest of the parsed leaf, has to
-	// outlive this call: CertificateVerify, the very next message,
-	// needs it, by which point the shared reassembly buffer has been
-	// reset and reused -- so it's copied out into its own small,
-	// owned peerKeyT (see that type's own comment).
+	// See peerKeyT.
 	core.peerKey = peerKeyT{
 		alg:     leaf.KeyAlg,
 		ecPoint: append([]byte(nil), leaf.ECPoint...),
 	}
 	core.havePeerLeaf = true
 
-	// The transcript through Certificate is what CertificateVerify
-	// signs. Snapshot it now: by the time that message has been
-	// reassembled it is itself in the running hash.
+	// What CertificateVerify signs.
 	core.thPeerCerts = core.transcript.Sum()
 
 	core.state = stateWaitCertVerify
 }
 
-// serverHelloSuffix is every byte of the ServerHello body after
-// legacy_session_id that never varies between connections: the one
-// cipher suite this server ever accepts, legacy_compression_method
-// (null), and the extensions supported_versions (TLS 1.3 only, a
-// single value here rather than the ClientHello's list) and key_share
-// up to but not including the 32-byte public key itself (which
-// varies, but is always exactly 32 bytes, so the lengths around it --
-// including the 2-byte extensions block length, 0x002e -- are still
-// constant). In a ServerHello, key_share is ONE KeyShareEntry
-// directly (group, length-prefixed key) with no enclosing list
-// length, unlike the ClientHello's -- matching exactly what
-// handleServerHello (the client's own parser) already expects.
+// serverHelloSuffix is the part of the ServerHello that never varies,
+// from cipher_suite up to the public key in key_share. Unlike in a
+// ClientHello, key_share is a single entry, not a list.
 var serverHelloSuffix = []byte{
 	0x13, 0x03, // cipher_suite: TLS_CHACHA20_POLY1305_SHA256
 	0x00, // legacy_compression_method: null
@@ -405,10 +355,8 @@ var serverHelloSuffix = []byte{
 	0x00, 0x33, 0x00, 0x24, 0x00, 0x1d, 0x00, 0x20, // key_share: x25519, key length 32
 }
 
-// buildServerHello writes the ServerHello body. Mirrors
-// buildClientHello's shape; echoes the client's legacy_session_id,
-// which (unlike everything after it) is the peer's choice, not ours,
-// so it can't be folded into serverHelloSuffix.
+// buildServerHello writes the ServerHello body into w, echoing the
+// client's legacy_session_id.
 func buildServerHello(core *ConnT, w *writeBufferT, serverRandom [32]byte, sessionID []byte) {
 	w.u16(0x0303) // legacy_version, always TLS 1.2 here
 	w.Write(serverRandom[:])
@@ -421,17 +369,14 @@ func buildServerHello(core *ConnT, w *writeBufferT, serverRandom [32]byte, sessi
 }
 
 // buildEncryptedExtensions writes the EncryptedExtensions body: always
-// an empty extensions list. No ALPN (this server never speaks HTTP)
-// and nothing else this project negotiates belongs here.
+// an empty list.
 func buildEncryptedExtensions(w *writeBufferT) {
 	w.u16(0) // extensions: length 0
 }
 
-// certificateRequestMsg is the complete, constant CertificateRequest
-// body (RFC 8446 section 4.3.2): empty certificate_request_context,
-// one signature_algorithms extension (mandatory) naming the one
-// algorithm this project can ever sign with -- ed25519 (0x0807). See
-// handleCertificateRequest for the client's side.
+// certificateRequestMsg is the CertificateRequest body (RFC 8446
+// section 4.3.2): an empty context and a signature_algorithms listing
+// only Ed25519.
 var certificateRequestMsg = []byte{
 	0x00,       // certificate_request_context: length 0
 	0x00, 0x08, // extensions: length 8
@@ -441,10 +386,7 @@ var certificateRequestMsg = []byte{
 var errCertificateTooLarge = errors.New("certificate message too large")
 
 // buildCertificateMsg builds a Certificate message body (RFC 8446
-// section 4.4.2) for certs (leaf first), each with a zero-length
-// per-entry extensions list. Every length here is known before any
-// byte is written, so this builds the message directly, in a slice of
-// exactly the right size, rather than through a writeBufferT.
+// section 4.4.2) for certs, leaf first, with no extensions.
 func buildCertificateMsg(certs [][]byte) ([]byte, error) {
 	total := 1 + 3 // certificate_request_context length (0) + certificate_list length
 	for _, c := range certs {
@@ -477,9 +419,8 @@ func buildCertificateMsg(certs [][]byte) ([]byte, error) {
 	return out, nil
 }
 
-// buildCertificateVerifyMsg builds a CertificateVerify message body
-// for the one signature scheme this server supports: ed25519 (RFC
-// 8446 section 4.4.3, 0x0807).
+// buildCertificateVerifyMsg builds a CertificateVerify message body for
+// an Ed25519 signature.
 func buildCertificateVerifyMsg(sig [64]byte) []byte {
 	out := make([]byte, 4+64)
 	out[0], out[1] = 0x08, 0x07

@@ -166,9 +166,7 @@ func TestModAddModSubMulMod(t *testing.T) {
 	}
 }
 
-// A handful of real primes this project actually uses as moduli, so
-// ModInverse is exercised against the shapes it will really see, not
-// just random odd numbers (most of which aren't prime).
+// Primes this project uses as moduli.
 func realPrimes(t *testing.T) []*big.Int {
 	t.Helper()
 	hex := []string{

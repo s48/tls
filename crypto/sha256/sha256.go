@@ -1,5 +1,4 @@
-// Package sha256 is a from-scratch SHA-256 (FIPS 180-4) implementation,
-// ported from the Zeitlos project's zsha256.c.
+// Package sha256 implements SHA-256 (FIPS 180-4). Ported from zeitlos.
 package sha256
 
 const (
@@ -31,12 +30,8 @@ var initState = [8]uint32{
 	0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 }
 
-// DigestT is a plain value type: copying it by value (snapshot := *d, or
-// snapshot := d for a value receiver) yields an independent, correct
-// snapshot of the hash state at that point, since there are no pointers
-// or slices aliasing shared backing storage. This is relied on by the
-// TLS 1.3 handshake transcript, which must snapshot the running hash
-// before hashing each new message.
+// DigestT is a plain value: copying one snapshots the hash state, which
+// the TLS transcript relies on.
 type DigestT struct {
 	state  [8]uint32
 	count  uint64
@@ -49,9 +44,7 @@ func New() *DigestT {
 	return d
 }
 
-// BlockSize and Size mirror the package-level BlockSize/Size
-// constants, as methods, for callers that have a *DigestT rather than
-// the package in hand.
+// BlockSize and Size return the package constants of the same names.
 func (d *DigestT) BlockSize() int { return BlockSize }
 func (d *DigestT) Size() int      { return Size }
 
@@ -124,10 +117,9 @@ func (d *DigestT) Write(p []byte) (int, error) {
 	return total, nil
 }
 
-// Sum returns the current digest. It does not modify d, so further Writes
-// after Sum continue correctly, unlike the C's destructive _final.
+// Sum returns the current digest without modifying d.
 func (d *DigestT) Sum() []byte {
-	// Finish on a copy so d itself is left untouched.
+	// Finish on a copy.
 	tmp := *d
 
 	bits := tmp.count * 8

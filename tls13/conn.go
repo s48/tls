@@ -1,68 +1,25 @@
-// Package tls13 is a TLS 1.3 client and server: the record layer and
-// the handshake, both driven through one connection type, ConnT. The
-// client role was ported from the Zeitlos project's tls.c/tls.h --
-// see that file's own header comment (reproduced in substance below)
-// and docs/tls.md for the design rationale this port preserves. The
-// server role has no C counterpart (zeitlos has no server) and is new
-// design, structured the same way.
+// Package tls13 is a TLS 1.3 client and server, both driven through one
+// connection type, ConnT. New makes a client and NewServer a server;
+// the record layer, reassembly and keys are shared, and only the
+// message handling (handshake.go, serverhandshake.go) depends on the
+// role.
 //
-// -- one type, two roles --
+// ConnT never touches a socket. Ciphertext goes in through
+// ProcessIncoming, and bytes for the transport are returned by
+// ProcessIncoming, Start, Send and Close.
 //
-// ConnT.amServer picks which role a given connection plays: New
-// builds a client (amServer false), NewServer builds a server
-// (amServer true). The record layer, handshake reassembly, and
-// secrets/keys are identical either way; only the state machine's own
-// states and the handshake-message dispatch
-// (processClientHandshakeMsg/processServerHandshakeMsg, in
-// handshake.go/serverhandshake.go) are genuinely role-specific. A few
-// configuration methods (Start, SetVerify, SetClientCert,
-// SetClientVerify) only make sense for one role -- calling one
-// against the other fails gracefully via ConnT.fail rather than
-// panicking, since that's a caller bug, not something a real peer can
-// trigger.
-//
-// -- transport agnostic, on purpose --
-//
-// ConnT never touches a socket. Ciphertext arrives through
-// ProcessIncoming and outgoing bytes come back as its return value,
-// so the same connection can run against any transport; cmd/tlsclient
-// and cmd/tlsserver wire it to a real net.Conn. Outgoing bytes
-// accumulate in outBuf and decrypted application data in appBuf,
-// both drained (returned, then
-// cleared) by whichever public method -- ProcessIncoming, Send,
-// Close, or Start -- just produced them.
-//
-// -- one suite, one group --
-//
-//	TLS_CHACHA20_POLY1305_SHA256 (0x1303)
-//	x25519                       (0x001d)
-//
-// A peer that offers neither gets a clear error rather than a
+// There is one cipher suite, TLS_CHACHA20_POLY1305_SHA256, and one
+// group, x25519. A peer that does not offer them gets an error, not a
 // fallback.
 //
-// -- mutual authentication is mandatory, in both directions --
+// Mutual authentication is mandatory and cannot be switched off: the
+// server always requests a client certificate, and each side verifies
+// the other's chain and CertificateVerify. SetVerify and SetClientCert
+// must be called before Start, and SetClientVerify before a server's
+// first ClientHello.
 //
-// A client ConnT verifies the server's chain (see verify.go) and its
-// CertificateVerify signature before the handshake is allowed to
-// complete; SetVerify MUST be called before Start, or Start refuses.
-// The server always sends CertificateRequest, and a client ConnT
-// always answers it with the certificate SetClientCert configured and
-// a CertificateVerify proving it holds that certificate's key;
-// SetClientCert MUST also be called before Start.
-//
-// A server ConnT always sends CertificateRequest and always requires
-// the client's certificate to verify against the configured CA;
-// SetClientVerify MUST be called before the first ClientHello arrives
-// (see handleClientHello). There is deliberately no way to run this
-// with verification, in either direction, switched off.
-//
-// -- what is not implemented --
-//
-//   - No session resumption or 0-RTT.
-//   - No HelloRetryRequest. Detected and reported as an error.
-//   - No renegotiation (not a TLS 1.3 concept).
-//   - KeyUpdate IS handled, because a long-lived connection will get
-//     one and ignoring it desynchronises the record layer.
+// Not implemented: session resumption, 0-RTT, and HelloRetryRequest
+// (reported as an error). KeyUpdate is handled but never originated.
 package tls13
 
 import (
@@ -75,13 +32,8 @@ import (
 	"tls13/crypto/sha256"
 )
 
-// TlsStatusT is a connection's coarse lifecycle state: still
-// handshaking, established, closed, or failed. It is ConnT's own
-// internal status field's type, and what Status exposes -- the same
-// enum, not two translated between. The finer-grained "which message
-// is expected next" state
-// (connStateT) is role-specific and kept in step with status at the
-// few points where it changes.
+// TlsStatusT is a connection's coarse lifecycle state. The
+// finer-grained connStateT is kept in step with it.
 type TlsStatusT uint8
 
 const (
@@ -109,11 +61,9 @@ func (s TlsStatusT) String() string {
 type connStateT uint8
 
 // Each state before stateEstablished accepts exactly one handshake
-// message type (see processHandshakeMsg); anything else, including a
-// type this implementation does not know, fails the connection. Both
-// flights have a fixed order, and the order is part of what the
-// handshake authenticates: a second Certificate accepted after
-// CertificateVerify, say, would replace a proven chain with an
+// message type; anything else fails the connection. The order is part
+// of what the handshake authenticates: a second Certificate accepted
+// after CertificateVerify, say, would replace a proven chain with an
 // unproven one.
 const (
 	stateInit            connStateT = iota // client only: before Start
@@ -129,10 +79,8 @@ const (
 	stateError                             // shared
 )
 
-// ConnT is one TLS 1.3 connection, playing either role depending on
-// amServer. It is large -- the record and certificate reassembly
-// buffers dominate -- and, like tls_ctx_t, is meant to be used one
-// connection at a time via New/NewServer, not shared.
+// ConnT is one TLS 1.3 connection, in the role given by amServer. It is
+// large, mostly because of its reassembly buffer.
 type ConnT struct {
 	amServer bool
 	state    connStateT
@@ -142,80 +90,49 @@ type ConnT struct {
 
 	err error
 
-	status TlsStatusT // see TlsStatusT's own comment just above
+	status TlsStatusT
 
-	// peerAuthOk reports whether the peer's certificate chain has
-	// verified -- mTLS being mandatory, this gates both sides the
-	// same way. Write and inbound application-data delivery both gate
-	// on Established() AND this, as two explicit conditions, never
-	// collapsed into one, so that deferring authentication can never
+	// peerAuthOk reports whether the peer is authenticated. Sending and
+	// delivering application data require both Established() and this, as
+	// two explicit conditions, so that deferring authentication can never
 	// quietly become skipping it.
 	peerAuthOk bool
 
-	// -- key exchange: this side's own ephemeral X25519 keypair. A
-	// client ConnT generates it in Start; a server one generates it
-	// in handleClientHello, fresh per connection either way. --
+	// This side's ephemeral X25519 keypair.
 	priv, pub [32]byte
 
-	// -- our own identity, to present to the peer during the
-	// handshake's Certificate/CertificateVerify exchange. A server
-	// ConnT's is fixed at construction (NewServer's certDER/seed); a
-	// client one's is configured via SetClientCert and is mandatory
-	// before Start -- haveOwnCert is what Start checks for that, and
-	// is simply always true on a server ConnT, which has no
-	// equivalent check to make. --
+	// Our own identity, from NewServer or SetClientCert. haveOwnCert is
+	// only used by a client, to check that SetClientCert was called.
 	ownCertDER  [][]byte
 	ownCertSeed [32]byte
 	haveOwnCert bool
 
-	// -- verifying the PEER's certificate chain: SetVerify (client
-	// role) and SetClientVerify (server role) both configure these
-	// same fields, one authenticating the server, the other the
-	// client. --
+	// How to verify the peer's chain, from SetVerify or SetClientVerify.
 	peerVerifyNow   int64
 	peerFindRoot    RootFinderT
 	peerFindRootSet bool
 
-	// -- the peer's certificate, once its Certificate message has
-	// parsed and its chain has verified (both happen immediately, in
-	// handleCertificate/handleClientCertificate -- see that comment
-	// for why the chain itself is never stored here). peerKey is its
-	// own small owned copy of just the public key (see peerKeyT's own
-	// comment, in handshake.go), since that has to survive into the
-	// next message (CertificateVerify). thPeerCerts is the transcript
-	// hash through the Certificate message, which is what that
-	// CertificateVerify signature covers. --
+	// What CertificateVerify needs from the Certificate message before it:
+	// the peer's public key and the transcript hash through Certificate.
 	peerKey         peerKeyT
 	havePeerLeaf    bool
 	thPeerCerts     []byte
 
 	// peerCertVerified reports whether the peer's CertificateVerify
-	// signature checked out -- set by handleCertificateVerify
-	// (client role) / handleClientCertificateVerify (server role).
-	// Reaching Finished with havePeerLeaf true but this still false
-	// means a Certificate arrived with no matching CertificateVerify
-	// -- a skipped message, not a benign absence -- and the Finished
-	// handler on both sides must fail rather than treat the chain as
-	// proven.
+	// signature checked out. The Finished handlers fail without it.
 	peerCertVerified bool
 
-	// -- transcript --
-	//
-	// thPreMsg is a snapshot of transcript taken immediately BEFORE
-	// the current handshake message's header is added. A Finished
-	// message's verify_data covers the transcript up to but NOT
-	// including itself, and by the time a message has been
-	// reassembled it is already in the running hash -- so this has
-	// to be snapshotted before, not reconstructed after the fact.
+	// thPreMsg is the transcript as it was before the current handshake
+	// message, which is what a Finished message covers.
 	transcript sha256.DigestT
 	thPreMsg   sha256.DigestT
 
-	// -- schedule --
+	// Key schedule.
 	handshakeSecret, masterSecret  [32]byte
 	clientHSSecret, serverHSSecret [32]byte
 	clientAPSecret, serverAPSecret [32]byte
 
-	// -- record protection --
+	// Record protection.
 	rx, tx                   trafficKeysT
 	rxEncrypted, txEncrypted bool
 
@@ -223,10 +140,8 @@ type ConnT struct {
 	nHSMsgs    uint32
 	lastHSType byte
 
-	// -- handshake message reassembly -- one buffer for every
-	// incoming handshake message type, Certificate included, sized
-	// for the largest of them (maxCert: a real certificate chain
-	// routinely exceeds every other message here by a wide margin). --
+	// Handshake message reassembly: one buffer, sized for the largest
+	// incoming message.
 	hsBodyArr   [maxCert]byte
 	hsBody      *writeBufferT
 	hsHeader    [4]byte
@@ -238,36 +153,26 @@ type ConnT struct {
 
 	host string
 
-	// -- key exchange -- client only
+	// Client only, as is peerChainErr.
 	clientRandom, sessionID [32]byte
 
-	// peerChainErr holds the result of verifying the server's chain
-	// -- computed eagerly in handleCertificate, but not acted on
-	// until the end of handleServerFinished. See both functions' own
-	// comments. Client only: a server's own flight always goes out
-	// before it ever reads the client's certificate at all, simply
-	// because of how the handshake is laid out, so it has nothing to
-	// gain from deferring the same way.
+	// peerChainErr is the result of verifying the server's chain.
+	// handleCertificate sets it and handleServerFinished acts on it.
 	peerChainErr error
 }
 
-// New creates a client connection for host (used for SNI, and
-// compared against the server's certificate during verification).
+// New creates a client connection to host, the name the server's
+// certificate must match.
 func New(host string) *ConnT {
 	c := &ConnT{host: host, state: stateInit, amServer: false}
 	c.init()
 	return c
 }
 
-// NewServer creates a server connection presenting certDER (leaf
-// first; just one self-signed leaf for now) and signing with the
-// Ed25519 seed matching that leaf's public key.
-//
-// Unlike a client ConnT, there is no Start: a server never speaks
-// first, so the handshake begins the moment ProcessIncoming delivers
-// a ClientHello. There is also no SetVerify, since there is no client
-// certificate to authenticate yet -- the identity to present is
-// supplied here instead.
+// NewServer creates a server connection that presents certDER (leaf
+// first) and signs with the Ed25519 seed matching the leaf's public
+// key. There is no Start: the handshake begins when ProcessIncoming
+// delivers a ClientHello.
 func NewServer(certDER [][]byte, seed [32]byte) *ConnT {
 	s := &ConnT{state: stateWaitCH, amServer: true}
 	s.init()
@@ -278,17 +183,14 @@ func NewServer(certDER [][]byte, seed [32]byte) *ConnT {
 	return s
 }
 
-// init wires up the handshake reassembly buffer against its own
-// backing array. Called by both New and NewServer, identically -- the
-// one piece of their construction that never differed.
+// init sets up the reassembly buffer over its backing array.
 func (core *ConnT) init() {
 	core.hsBody = newWriteBuffer(core.hsBodyArr[:])
 }
 
-// SetVerify configures certificate-chain verification of the SERVER's
-// certificate. now is Unix seconds; 0 means the clock is not set,
-// which chainverify treats as a hard failure rather than license to
-// skip date checks. Must be called before Start. Client only.
+// SetVerify configures verification of the server's certificate. now is
+// Unix seconds; 0 means the clock is not set, which makes verification
+// fail. Client only.
 func (core *ConnT) SetVerify(now int64, findRoot RootFinderT) {
 	if core.amServer {
 		core.fail("tls13: SetVerify called on a server connection")
@@ -297,10 +199,8 @@ func (core *ConnT) SetVerify(now int64, findRoot RootFinderT) {
 	core.setPeerVerify(now, findRoot)
 }
 
-// SetClientVerify configures CA-chain verification of the CLIENT's
-// certificate. MUST be called before the first ClientHello arrives --
-// mutual TLS is mandatory, not optional. now is Unix seconds; see
-// VerifyClientChain. Server only.
+// SetClientVerify configures verification of the client's certificate.
+// now is as for SetVerify. Server only.
 func (core *ConnT) SetClientVerify(now int64, findRoot RootFinderT) {
 	if !core.amServer {
 		core.fail("tls13: SetClientVerify called on a client connection")
@@ -309,21 +209,15 @@ func (core *ConnT) SetClientVerify(now int64, findRoot RootFinderT) {
 	core.setPeerVerify(now, findRoot)
 }
 
-// setPeerVerify is the body SetVerify/SetClientVerify share. They
-// stay separate, role-facing names -- which direction of
-// authentication each configures is part of the public API's
-// meaning, not an accident of duplication.
+// setPeerVerify is the body that SetVerify and SetClientVerify share.
 func (core *ConnT) setPeerVerify(now int64, findRoot RootFinderT) {
 	core.peerVerifyNow = now
 	core.peerFindRoot = findRoot
 	core.peerFindRootSet = findRoot != nil
 }
 
-// SetClientCert configures the certificate a client ConnT presents in
-// answer to the server's CertificateRequest (mTLS is mandatory, so
-// this always arrives) -- certDER leaf-first, seed its Ed25519
-// private key. Unrelated to SetVerify, which authenticates the
-// SERVER, not us; both must be called before Start. Client only.
+// SetClientCert configures the certificate a client presents: certDER
+// is leaf first, and seed is its Ed25519 private key. Client only.
 func (core *ConnT) SetClientCert(certDER [][]byte, seed [32]byte) {
 	if core.amServer {
 		core.fail("tls13: SetClientCert called on a server connection")
@@ -334,9 +228,8 @@ func (core *ConnT) SetClientCert(certDER [][]byte, seed [32]byte) {
 	core.haveOwnCert = true
 }
 
-// Start builds the ClientHello and returns the bytes to write to the
-// transport. It refuses (returning an error and no bytes) unless both
-// SetVerify and SetClientCert were called first. Client only.
+// Start returns the ClientHello to write to the transport. It fails
+// unless SetVerify and SetClientCert were called first. Client only.
 func (core *ConnT) Start() ([]byte, error) {
 	if core.amServer {
 		core.fail("tls13: Start called on a server connection")
@@ -378,9 +271,8 @@ func (core *ConnT) Start() ([]byte, error) {
 		return core.drainOut(), core.Err()
 	}
 
-	// The dummy ChangeCipherSpec of middlebox compatibility mode: not
-	// part of the transcript, means nothing, exists so the exchange
-	// looks like a TLS 1.2 resumption to things on the path.
+	// The dummy ChangeCipherSpec of middlebox compatibility mode. Not part
+	// of the transcript.
 	core.sendRecord(recChangeCipherSpec, []byte{1})
 	if core.Failed() {
 		return core.drainOut(), core.Err()
@@ -408,14 +300,9 @@ func (core *ConnT) Err() error {
 	return core.err
 }
 
-// fail records why the connection failed and moves the state machine
-// to its terminal error state -- both status (role-agnostic) and
-// state (role-specific) at once, since there's only one type to keep
-// them in step on.
-//
-// Nothing is sent to the peer: this is for a misused or broken local
-// end, and for a peer that has already reported a failure of its own.
-// When the peer is what went wrong, use abort.
+// fail records why the connection failed and ends it without telling
+// the peer. It is for local errors and for failures the peer reported;
+// when the peer is what went wrong, use abort.
 func (core *ConnT) fail(why string) {
 	if core.status == StatusFailed {
 		return
@@ -425,11 +312,8 @@ func (core *ConnT) fail(why string) {
 	core.state = stateError
 }
 
-// abort is fail for an error the peer is to be told about, as RFC 8446
-// section 6.2 requires, with a fatal alert under whatever keys are
-// current. The alert is queued like any other output, so a caller has
-// to write what ProcessIncoming returns even when it also returns an
-// error.
+// abort is fail preceded by a fatal alert to the peer, under whatever
+// keys are current, as RFC 8446 section 6.2 requires.
 func (core *ConnT) abort(alert byte, why string) {
 	if !core.Failed() {
 		core.sendAlert(alertLevelFatal, alert)
@@ -437,21 +321,13 @@ func (core *ConnT) abort(alert byte, why string) {
 	core.fail(why)
 }
 
-// markClosed is markEstablished's counterpart for the closed terminal
-// state -- see that function's own comment for why state is set here
-// too, directly, rather than by each call site the way stateEstablished
-// is.
+// markClosed ends the connection in an orderly way.
 func (core *ConnT) markClosed() {
 	core.status = StatusClosed
 	core.state = stateClosed
 }
 
-// markEstablished only sets status: unlike fail/markClosed, every
-// call site also sets state = stateEstablished explicitly right
-// beside this call (see handleServerFinished/handleClientFinished),
-// since establishing is the one terminal transition that always
-// happens from a specific, already-known state rather than from
-// anywhere.
+// markEstablished sets only status; its callers set state themselves.
 func (core *ConnT) markEstablished() { core.status = StatusEstablished }
 
 // drainOut returns and clears the bytes queued for the transport
@@ -474,13 +350,8 @@ func (core *ConnT) drainApp() []byte {
 func (core *ConnT) Status() TlsStatusT { return core.status }
 
 // Send encrypts appData and returns the bytes to write to the
-// transport. It fails before the handshake completes.
-//
-// Checked as two explicit conditions -- Established() AND
-// peerAuthOk -- deliberately never collapsed into one derived flag,
-// so that deferring authentication (chain/pin verification on the
-// client side; a client certificate on the server side) can never
-// quietly become skipping it.
+// transport. It fails before the handshake completes. See peerAuthOk
+// for why two conditions are checked.
 func (core *ConnT) Send(appData []byte) ([]byte, error) {
 	if !core.Established() || !core.peerAuthOk {
 		return nil, errors.New("tls13: connection is not established")
@@ -499,9 +370,8 @@ func (core *ConnT) Send(appData []byte) ([]byte, error) {
 	return core.drainOut(), nil
 }
 
-// Close sends close_notify and returns the bytes to write to the
-// transport. The underlying transport may be closed immediately
-// after; waiting for the peer's reply buys nothing here.
+// Close returns a close_notify to write to the transport, which may be
+// closed immediately after.
 func (core *ConnT) Close() ([]byte, error) {
 	if core.Established() {
 		core.sendAlert(alertLevelWarning, alertCloseNotify)
@@ -514,9 +384,7 @@ func (core *ConnT) Close() ([]byte, error) {
 	return core.drainOut(), nil
 }
 
-// sendRecord emits one record, encrypting it when transmit keys are
-// active. Ported from tls.c's send_record. Role-agnostic: a ConnT
-// calls this identically whichever role it's playing.
+// sendRecord queues one record, encrypted if transmit keys are active.
 func (core *ConnT) sendRecord(recType byte, body []byte) {
 	if core.Failed() {
 		return
@@ -544,12 +412,9 @@ func (core *ConnT) sendAlert(level, desc byte) {
 	core.sendRecord(recAlert, []byte{level, desc})
 }
 
-// sendHandshake wraps body in its 4-byte handshake header, feeds the
-// whole thing to the transcript, and sends it. Ported from
-// send_handshake.
-//
-// The transcript covers handshake MESSAGES, not records: headers in,
-// record framing out.
+// sendHandshake adds the 4-byte handshake header to body, adds the
+// result to the transcript, and sends it. The transcript covers
+// messages, not record framing.
 func (core *ConnT) sendHandshake(hsType byte, body []byte) {
 	if maxHSMsg < len(body) {
 		core.fail("tls13: handshake message too large")
@@ -568,14 +433,14 @@ func (core *ConnT) sendHandshake(hsType byte, body []byte) {
 	core.sendRecord(recHandshake, msg)
 }
 
-// ProcessIncoming processes zero or more complete TLS records at the
-// front of data, returning bytes to write back, any decrypted
-// application data, the number of trailing bytes of data that were
-// not part of a complete record, and an error if the connection
-// failed -- in which case the bytes to write back still have to be
-// written, as they include the alert telling the peer so. The caller
-// must save those trailing bytes and prepend them
-// to whatever it reads next before calling ProcessIncoming again.
+// ProcessIncoming processes the complete TLS records at the front of
+// data. It returns bytes to write to the transport, decrypted
+// application data, the number of unprocessed trailing bytes of data,
+// and an error if the connection failed.
+//
+// The caller must prepend the trailing bytes to what it passes next,
+// and must write the returned bytes even when there is an error, as
+// they include the alert.
 func (core *ConnT) ProcessIncoming(data []byte) ([]byte, []byte, int, error) {
 	for 0 < len(data) && !core.Failed() && !core.Closed() {
 		remaining := core.processIncomingMessage(data)
@@ -587,12 +452,9 @@ func (core *ConnT) ProcessIncoming(data []byte) ([]byte, []byte, int, error) {
 	return core.drainOut(), core.drainApp(), len(data), core.Err()
 }
 
-// processIncomingMessage processes the one complete record at the
-// front of data, if data contains one, and returns data advanced past
-// it. If data does not yet contain a full record (a 5-byte header
-// plus its declared body length), it is returned completely
-// unchanged -- the caller (ProcessIncoming) uses that to know nothing
-// was consumed.
+// processIncomingMessage processes the record at the front of data and
+// returns data advanced past it, or unchanged if the record is
+// incomplete.
 func (core *ConnT) processIncomingMessage(data []byte) []byte {
 	if len(data) < 5 {
 		return data
@@ -612,8 +474,7 @@ func (core *ConnT) processIncomingMessage(data []byte) []byte {
 	return data[5+bodyLen:]
 }
 
-// processRecord handles one fully-reassembled record. Ported from
-// tls.c's process_record.
+// processRecord handles one complete record.
 func (core *ConnT) processRecord(recType byte, body []byte) {
 
 	if core.rxEncrypted && recType != recApplicationData {
@@ -626,9 +487,8 @@ func (core *ConnT) processRecord(recType byte, body []byte) {
 
 		innerType, plain, ok := openRecord(&core.rx, body)
 		if !ok {
-			// Which record, how long, and under which keys. A tag
-			// mismatch on the first record after a key change is a
-			// different bug from one in the middle of a stream.
+			// Enough detail to tell a failure just after a key change from
+			// one in the middle of a stream.
 			core.abort(alertBadRecordMAC, fmt.Sprintf(
 				"tls13: record %d (%d bytes, seq %d) failed to decrypt",
 				core.nRecords, len(body), core.rx.seq))
@@ -638,9 +498,8 @@ func (core *ConnT) processRecord(recType byte, body []byte) {
 		body = plain
 
 	} else if recType == recChangeCipherSpec {
-		// Middlebox compatibility noise. Legal at any point before
-		// the handshake completes, means nothing, and must NOT
-		// reach the transcript.
+		// Middlebox compatibility noise, which must not reach the
+		// transcript.
 		return
 	}
 
@@ -651,8 +510,7 @@ func (core *ConnT) processRecord(recType byte, body []byte) {
 		core.feedHandshake(body)
 
 	case recApplicationData:
-		// peerAuthOk as well as Established() -- see the comment on
-		// Send for why this is never collapsed into one flag.
+		// Two conditions; see peerAuthOk.
 		if !core.Established() || !core.peerAuthOk {
 			core.abort(alertUnexpectedMessage, "tls13: early application data")
 			return
@@ -663,10 +521,8 @@ func (core *ConnT) processRecord(recType byte, body []byte) {
 
 	case recAlert:
 		if 2 <= len(body) {
-			// close_notify is an orderly shutdown, not a failure --
-			// and it must be ANSWERED with one of our own before
-			// the state changes, or the peer sits waiting for it
-			// (OpenSSL's unwrap() blocks until the client replies).
+			// close_notify is an orderly shutdown, and has to be answered
+			// before the state changes, or the peer may wait for it.
 			if body[1] == alertCloseNotify {
 				if core.Established() {
 					core.sendAlert(alertLevelWarning, alertCloseNotify)
@@ -695,9 +551,9 @@ func (core *ConnT) processPlaintextRecord(recType byte, body []byte) {
 		return
 	}
 
-	// A peer that failed before it had keys can only say so in
-	// plaintext. This is fatal either way, close_notify included; the
-	// alert only makes for a better error message.
+	// A peer that failed before it had keys can only say so in plaintext.
+	// This is fatal even for close_notify; the alert only makes for a
+	// better error message.
 	if recType == recAlert && !core.Established() && core.rx.seq == 0 && 2 <= len(body) {
 		core.fail(fmt.Sprintf("tls13: peer sent plaintext alert %d", body[1]))
 		return
@@ -706,15 +562,8 @@ func (core *ConnT) processPlaintextRecord(recType byte, body []byte) {
 	core.abort(alertUnexpectedMessage, "tls13: unexpected plaintext record")
 }
 
-// feedHandshake reassembles handshake bytes, which may span records
-// and may be several messages in one record. Written as a streaming
-// state machine rather than "reassemble a message then parse it"
-// because a certificate chain is routinely larger than any buffer
-// worth spending here, and it still has to reach the transcript byte
-// for byte. Ported from tls.c's feed_handshake. Dispatches each
-// reassembled message to processClientHandshakeMsg/
-// processServerHandshakeMsg by amServer, the one genuinely
-// role-specific thing this needs.
+// feedHandshake reassembles handshake messages, which may span records
+// or share one, and dispatches them.
 func (core *ConnT) feedHandshake(p []byte) {
 	for 0 < len(p) && !core.Failed() {
 
@@ -731,9 +580,7 @@ func (core *ConnT) feedHandshake(p []byte) {
 				return
 			}
 
-			// Snapshot BEFORE the header goes into the running
-			// hash. A Finished arriving later needs the transcript
-			// as it stood at exactly this instant.
+			// Snapshot before the header goes in; see thPreMsg.
 			core.thPreMsg = core.transcript
 
 			core.transcript.Write(core.hsHeader[:])
@@ -780,18 +627,14 @@ func (core *ConnT) feedHandshake(p []byte) {
 	}
 }
 
-// processHandshakeMsg dispatches one reassembled message. trailing is
-// how many more bytes of handshake data its record held.
-//
-// The key update handler is the same for server and client so we
-// handle it here. Our rx direction always ratchets the peer's AP
-// secret (serverAPSecret for a client, clientAPSecret for a server);
-// our tx direction always ratchets our own.
+// processHandshakeMsg handles KeyUpdate, which is the same in both
+// roles, and dispatches anything else by role. trailing is how many
+// more bytes of handshake data the record held.
 func (core *ConnT) processHandshakeMsg(body []byte, trailing int) {
-	// The receive keys change after each of these, so whatever follows
-	// has to be in a new record, under the new keys (RFC 8446 section
-	// 5.1). Otherwise, plaintext packed in behind a ServerHello would
-	// be treated as though it had been encrypted.
+	// The receive keys change after each of these, so whatever follows has
+	// to be in a new record (RFC 8446 section 5.1). Otherwise, plaintext
+	// packed in behind a ServerHello would be treated as though it had been
+	// encrypted.
 	switch core.hsType {
 	case hsClientHello, hsServerHello, hsFinished, hsKeyUpdate:
 		if trailing != 0 {
@@ -801,9 +644,8 @@ func (core *ConnT) processHandshakeMsg(body []byte, trailing int) {
 	}
 
 	if core.hsType == hsKeyUpdate {
-		// Handled rather than ignored. A server that sends one has
-		// already switched its own keys, so ignoring it means
-		// every subsequent record fails to decrypt.
+		// The peer has already switched its own keys, so this cannot be
+		// ignored.
 		if core.state != stateEstablished {
 			core.abort(alertUnexpectedMessage, "tls13: early KeyUpdate")
 			return
@@ -822,7 +664,7 @@ func (core *ConnT) processHandshakeMsg(body []byte, trailing int) {
 		}
 		UpdateTrafficSecret(rxSecret)
 		TrafficKeys(*rxSecret, &core.rx)
-		// request_update == 1 asks us to rekey our side too.
+		// request_update: rekey our side too.
 		if body[0] == 1 {
 			core.sendHandshake(hsKeyUpdate, []byte{0})
 			UpdateTrafficSecret(txSecret)

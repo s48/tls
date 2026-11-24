@@ -1,18 +1,8 @@
 package tls13
 
-// In-package (not tls13_test) so these tests can read rx/tx and the
-// AP secrets directly off ConnT: that's the only way to verify a
-// KeyUpdate ratchets the real, previously-established secret rather
-// than some other value, which a purely black-box "did decryption
-// still work" test would not catch -- two peers that both derive from
-// the same WRONG value still decrypt each other just fine. This
-// implementation never originates a KeyUpdate itself (see this
-// package's own doc comment: it only reacts to one a long-lived
-// connection's peer sends), so there is no production code path that
-// sends one; the test plays the originating peer's part directly,
-// including ratcheting that side's own sending secret the way any
-// compliant peer must right after sending a KeyUpdate -- a step this
-// package's own sendHandshake does not do for you, by design.
+// These are internal tests so that they can check the keys themselves:
+// two peers that derive the same wrong key can still talk. This package
+// never originates a KeyUpdate, so the test does that part by hand.
 
 import (
 	"bytes"
@@ -45,9 +35,7 @@ func trustLeaf(leaf *x509.CertificateT) RootFinderT {
 	}
 }
 
-// runHandshake drives c and s (already configured) directly against
-// each other, with no transport in between, until both are
-// established or the exchange stalls.
+// runHandshake drives c and s directly against each other.
 func runHandshake(t *testing.T, c, s *ConnT) {
 	t.Helper()
 
@@ -87,15 +75,8 @@ func runHandshake(t *testing.T, c, s *ConnT) {
 	}
 }
 
-// TestKeyUpdate exercises processHandshakeMsg's shared KeyUpdate
-// handler (conn.go) both ways: the server originates one with
-// request_update=1, which must ratchet the client's rx AND (because
-// it was asked to) the client's tx, and the client's reply must in
-// turn ratchet the server's rx. Every resulting key is checked
-// against an independent recomputation from the real, captured
-// pre-update AP secret -- not just "decryption still succeeds",
-// which the zero-secret bug this test was written against would
-// have passed too.
+// TestKeyUpdate has the server send a KeyUpdate with request_update
+// set, and checks the keys on both sides after the client's reply.
 func TestKeyUpdate(t *testing.T) {
 	serverCertDER, serverSeed, serverLeaf := newKeyUpdateIdentity(t)
 	clientCertDER, clientSeed, clientLeaf := newKeyUpdateIdentity(t)
@@ -115,14 +96,8 @@ func TestKeyUpdate(t *testing.T) {
 	preServerAP := s.serverAPSecret
 	preClientAP := c.clientAPSecret
 
-	// The server originates a KeyUpdate, requesting the client also
-	// rekey. RFC 8446 4.6.3: the KeyUpdate message itself goes out
-	// under the OLD sending key; only AFTER sending does a compliant
-	// peer switch to the new one. This package's sendHandshake
-	// doesn't do that ratchet for you (it's generic, and this
-	// package never originates a KeyUpdate on its own), so the test
-	// does it here, standing in for the peer rather than for the
-	// code under test -- in the right order.
+	// A KeyUpdate goes out under the old key, and only then does the sender
+	// switch (RFC 8446 section 4.6.3).
 	s.sendHandshake(hsKeyUpdate, []byte{1})
 	if s.Failed() {
 		t.Fatalf("sendHandshake(hsKeyUpdate): %v", s.Err())

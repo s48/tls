@@ -1,6 +1,5 @@
-// Package selfsigned generates a fresh self-signed Ed25519 TLS
-// server identity at startup, so the tls13 server never needs to
-// load a certificate or private key from disk.
+// Package selfsigned generates self-signed Ed25519 identities, for
+// tests.
 package selfsigned
 
 import (
@@ -18,19 +17,15 @@ type IdentityT struct {
 	Pub     [32]byte
 }
 
-// validFor is how long a generated certificate is valid: now-skew to
-// now+validFor-skew, where skew tolerates a small amount of clock
-// disagreement between this process and whatever verifies it.
+// Certificates are valid from now-clockSkew to now+validFor-clockSkew.
 const (
 	clockSkew = 86400
 	validFor  = 5 * 365 * 86400
 )
 
-// Generate creates a fresh self-signed Ed25519 server identity for
-// host. now is Unix seconds. The only randomness this package needs
-// -- the Ed25519 seed and the certificate's serial number -- comes
-// from crypto/rand, the one sanctioned use of crypto/* in production
-// code in this repo (randomness, not an algorithm).
+// Generate creates an identity for host. now is Unix seconds.
+// Randomness, from crypto/rand, is the one permitted use of crypto/* in
+// production code.
 func Generate(host string, now int64) (*IdentityT, error) {
 	var seed [32]byte
 	_, err := rand.Read(seed[:])

@@ -33,9 +33,7 @@ func TestPlainLeaf(t *testing.T) {
 	if c.SigAlg != SigECDSASHA256 {
 		t.Errorf("SigAlg = %v, want SigECDSASHA256", c.SigAlg)
 	}
-	// A P-256 ECDSA signature is a DER SEQUENCE of two INTEGERs, so its
-	// length varies by a byte or two depending on whether r/s need a
-	// sign-padding byte -- unlike RSA, there is no single fixed width.
+	// The length varies, as r and s may need sign padding.
 	if n := len(c.Signature); n < 68 || 72 < n {
 		t.Errorf("len(Signature) = %d, want 68..72 (DER-encoded P-256 ECDSA signature)", n)
 	}
@@ -137,8 +135,7 @@ func TestExpired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	// It PARSES. Expiry is a decision the caller makes with a clock,
-	// not a parse error.
+	// It parses; expiry is for the caller to check.
 	if c.ValidAt(1893456000) {
 		t.Error("expired cert should not be valid in 2030")
 	}
@@ -178,11 +175,9 @@ func TestChainLinkage(t *testing.T) {
 	}
 }
 
-// TestKeyUsageBitOrder constructs a keyUsage extension by hand and
-// confirms bit 5 (keyCertSign) is read from mask 0x04 of byte 0, not
-// 0x20 — DER numbers keyUsage bits from 0 with bit 0 in the MOST
-// significant position, the opposite of a little-endian bitmask
-// read. Getting this backwards is a real bug the C project recorded.
+// TestKeyUsageBitOrder checks that keyCertSign, bit 5, is read from
+// mask 0x04 of the first byte, as DER puts bit 0 in the most
+// significant position.
 func TestKeyUsageBitOrder(t *testing.T) {
 	// Extension SEQUENCE { OID keyUsage, OCTET STRING { BIT STRING
 	// { unused=3, 0x04 } } } -- 0x04 has only bit 2 (0x80>>2) set,
@@ -212,9 +207,7 @@ func TestKeyUsageBitOrder(t *testing.T) {
 	}
 }
 
-// TestUnknownCriticalExtensionRefused confirms an extension this code
-// doesn't understand, marked critical, causes refusal rather than
-// being silently skipped.
+// An unknown critical extension is refused.
 func TestUnknownCriticalExtensionRefused(t *testing.T) {
 	// SEQUENCE { OID 1.2.3.4 (unrecognized), BOOLEAN critical=TRUE,
 	// OCTET STRING {} }
@@ -231,8 +224,7 @@ func TestUnknownCriticalExtensionRefused(t *testing.T) {
 	}
 }
 
-// TestUnknownNonCriticalExtensionSkipped confirms the same extension,
-// not marked critical, is skipped without error.
+// An unknown non-critical extension is skipped.
 func TestUnknownNonCriticalExtensionSkipped(t *testing.T) {
 	ext := []byte{
 		0x30, 0x07, // SEQUENCE, len 7
@@ -246,18 +238,12 @@ func TestUnknownNonCriticalExtensionSkipped(t *testing.T) {
 	}
 }
 
-// TestInnerOuterSigAlgMismatch flips the outer signatureAlgorithm's
-// OID (ECDSA-SHA256 -> ECDSA-SHA384, a single-byte change at the end
-// of the OID, so the DER length is unaffected) and confirms Parse
-// refuses the certificate, closing the signature-downgrade bypass
-// RFC 5280 4.1.1.2 warns about.
+// TestInnerOuterSigAlgMismatch changes the outer signatureAlgorithm
+// from ECDSA-SHA256 to ECDSA-SHA384, which Parse must refuse.
 func TestInnerOuterSigAlgMismatch(t *testing.T) {
 	orig := loadFixture(t, "plain.der")
 
-	// oid_ecdsa_with_sha256's encoded TLV: 06 08 2A 86 48 CE 3D 04 03 02.
-	// It appears twice in an ECDSA-SHA256 certificate: once as the
-	// inner (tbsCertificate) signature algorithm, once as the outer
-	// one. The outer occurrence is the last one in the byte stream.
+	// The TLV for ecdsa-with-SHA256. Its last occurrence is the outer one.
 	needle := []byte{0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02}
 	last := bytes.LastIndex(orig, needle)
 	if last < 0 {

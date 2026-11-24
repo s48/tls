@@ -1,8 +1,6 @@
-// This file implements the TLS 1.3 key schedule and record protection
-// (RFC 8446 §7.1, §7.2, §7.3, §5.3), ported from the Zeitlos project's
-// tls_crypto.c (the half of that file below its generic HMAC/HKDF
-// functions; HMAC lives in crypto/hmac, and HKDF lives in hkdf.go in
-// this package).
+// The TLS 1.3 key schedule and record protection (RFC 8446 sections 7
+// and 5.3). Ported from zeitlos.
+
 package tls13
 
 import (
@@ -19,9 +17,7 @@ var (
 	errLengthTooLong  = errors.New("tlsschedule: requested length too long")
 )
 
-// Sizes for TLS_CHACHA20_POLY1305_SHA256, the only cipher suite this
-// project supports (tls_crypto.h's TLS_HASH_LEN/TLS_KEY_LEN/TLS_IV_LEN/
-// TLS_TAG_LEN).
+// Sizes for TLS_CHACHA20_POLY1305_SHA256, the only cipher suite.
 const (
 	HashLen = 32
 	KeyLen  = 32
@@ -31,19 +27,12 @@ const (
 
 var zerosHashLen [HashLen]byte
 
-// emptyHash is SHA-256 of the empty string, which Derive-Secret needs
-// for the "derived" steps between schedule secrets — those cover no
-// transcript at all. Ported from tls_crypto.c's empty_hash.
+// emptyHash is SHA-256 of the empty string, for the "derived" steps.
 var emptyHash = sha256.Sum256(nil)
 
-// ExpandLabel builds the TLS 1.3 HkdfLabel structure (RFC 8446 §7.1) —
-// a 2-byte big-endian output length, a 1-byte length followed by
-// "tls13 "+label, and a 1-byte length followed by context — then runs
-// HKDF-Expand(secret, HkdfLabel, length) against it. Ported from
-// tls_expand_label, including its label/context length bounds (which
-// exist only to size tls_expand_label's fixed C buffer; this Go port
-// keeps them as explicit checks for parity rather than because a
-// slice-based implementation needs them).
+// ExpandLabel is HKDF-Expand-Label (RFC 8446 section 7.1). The
+// HkdfLabel is a 2-byte output length, then "tls13 "+label and context,
+// each with a 1-byte length.
 func ExpandLabel(secret [HashLen]byte, label string, context []byte, length int) ([]byte, error) {
 	if 255 < len(label)+6 {
 		return nil, errLabelTooLong
@@ -66,65 +55,50 @@ func ExpandLabel(secret [HashLen]byte, label string, context []byte, length int)
 	return hkdfExpand(secret, info, length)
 }
 
-// DeriveSecret is ExpandLabel(secret, label, transcriptHash, HashLen),
-// ported from tls_derive_secret.
+// DeriveSecret is ExpandLabel(secret, label, transcriptHash, HashLen).
 func DeriveSecret(secret [HashLen]byte, label string, transcriptHash [HashLen]byte) [HashLen]byte {
 	out, err := ExpandLabel(secret, label, transcriptHash[:], HashLen)
 	if err != nil {
-		// Unreachable: label is always one of this package's own short
-		// constant strings and HashLen never exceeds the 0xFFFF bound.
+		// Unreachable: labels are short constants and HashLen is small.
 		panic("tlsschedule: DeriveSecret: " + err.Error())
 	}
 	return ([HashLen]byte)(out)
 }
 
-// derived is DeriveSecret(secret, "derived", emptyHash) — the step
-// RFC 8446's key-schedule diagram places between each Extract in the
-// early/handshake/master secret chain. It is easy to leave out by
-// mistake (see tlsschedule_test.go's TestDerivedStepIsPresent), since
-// skipping it still produces *a* secret, just the wrong one.
+// derived is DeriveSecret(secret, "derived", emptyHash), the step
+// between each Extract in the key schedule.
 func derived(secret [HashLen]byte) [HashLen]byte {
 	return DeriveSecret(secret, "derived", emptyHash)
 }
 
-// EarlySecret is HKDF-Extract(salt=empty, ikm=32 zero bytes) — there
-// is no PSK/resumption in this project, so this is a fixed, publicly
-// known constant, ported from tls_early_secret.
+// EarlySecret is HKDF-Extract(empty, zeros): a constant, as there is no
+// PSK.
 func EarlySecret() [HashLen]byte {
 	return hkdfExtract(nil, zerosHashLen[:])
 }
 
-// HandshakeSecret is HKDF-Extract(Derived(early), ecdhe), ported from
-// tls_handshake_secret.
+// HandshakeSecret is HKDF-Extract(derived(early), ecdhe).
 func HandshakeSecret(early [HashLen]byte, ecdhe [32]byte) [HashLen]byte {
 	d := derived(early)
 	return hkdfExtract(d[:], ecdhe[:])
 }
 
-// MasterSecret is HKDF-Extract(Derived(handshake), ikm=32 zero bytes),
-// ported from tls_master_secret.
+// MasterSecret is HKDF-Extract(derived(handshake), zeros).
 func MasterSecret(handshake [HashLen]byte) [HashLen]byte {
 	d := derived(handshake)
 	return hkdfExtract(d[:], zerosHashLen[:])
 }
 
-// trafficKeysT bundles the key, IV, and sequence number used to
-// protect records in one direction (rx or tx). ConnT holds two,
-// core.rx and core.tx; TrafficKeys fills one in, and sealRecord/
-// openRecord take a pointer to one instead of three separate
-// key/iv/seq parameters.
+// trafficKeysT is the key, IV and sequence number that protect records
+// in one direction.
 type trafficKeysT struct {
 	key [KeyLen]byte
 	iv  [IVLen]byte
 	seq uint64
 }
 
-// TrafficKeys derives a record-protection key and IV from a traffic
-// secret into out: out.key = ExpandLabel(secret, "key", "", KeyLen),
-// out.iv = ExpandLabel(secret, "iv", "", IVLen). It also zeroes
-// out.seq, since every call site immediately starts that direction's
-// sequence number over at 0 when switching keys. Ported from
-// tls_traffic_keys.
+// TrafficKeys sets out to the key and IV derived from a traffic secret,
+// with the sequence number at 0.
 func TrafficKeys(secret [HashLen]byte, out *trafficKeysT) {
 	k, err := ExpandLabel(secret, "key", nil, KeyLen)
 	if err != nil {
@@ -139,9 +113,9 @@ func TrafficKeys(secret [HashLen]byte, out *trafficKeysT) {
 	out.seq = 0
 }
 
-// Finished computes a Finished message's verify_data: HMAC(finishedKey,
-// transcriptHash) where finishedKey = ExpandLabel(baseSecret,
-// "finished", "", HashLen). Ported from tls_finished.
+// Finished computes a Finished message's verify_data:
+// HMAC(ExpandLabel(baseSecret, "finished", "", HashLen),
+// transcriptHash).
 func Finished(baseSecret, transcriptHash [HashLen]byte) [HashLen]byte {
 	fk, err := ExpandLabel(baseSecret, "finished", nil, HashLen)
 	if err != nil {
@@ -150,10 +124,8 @@ func Finished(baseSecret, transcriptHash [HashLen]byte) [HashLen]byte {
 	return hmac.HmacSha256(fk, transcriptHash[:])
 }
 
-// UpdateTrafficSecret ratchets a traffic secret forward in place for
-// KeyUpdate / post-handshake traffic key updates: next = ExpandLabel(
-// secret, "traffic upd", "", HashLen). Ported from
-// tls_update_traffic_secret.
+// UpdateTrafficSecret ratchets a traffic secret forward in place, for
+// KeyUpdate.
 func UpdateTrafficSecret(secret *[HashLen]byte) {
 	next, err := ExpandLabel(*secret, "traffic upd", nil, HashLen)
 	if err != nil {
@@ -162,9 +134,8 @@ func UpdateTrafficSecret(secret *[HashLen]byte) {
 	*secret = ([HashLen]byte)(next)
 }
 
-// Nonce builds a per-record AEAD nonce (RFC 8446 §5.3): the static IV
-// XORed with the 64-bit sequence number, big-endian, right-aligned
-// into the IV's low 8 bytes. Ported from tls_nonce.
+// Nonce builds a per-record nonce (RFC 8446 section 5.3): the IV with
+// the big-endian sequence number XORed into its low 8 bytes.
 func Nonce(iv [IVLen]byte, seq uint64) [IVLen]byte {
 	out := iv
 	for i := 0; i < 8; i++ {
@@ -173,17 +144,13 @@ func Nonce(iv [IVLen]byte, seq uint64) [IVLen]byte {
 	return out
 }
 
-// AEADSeal and AEADOpen tie a traffic key/nonce to a single
-// ChaCha20-Poly1305 call. The record layer (tls13 package) supplies
-// the associated data (the outer record header) and sequence-derived
-// nonce; this layer has no record-framing knowledge of its own,
-// mirroring the tls_aead_seal/tls_aead_open boundary in the C.
+// AEADSeal encrypts with ChaCha20-Poly1305.
 func AEADSeal(key [KeyLen]byte, nonce [IVLen]byte, ad, plaintext []byte) (ciphertext []byte, tag [TagLen]byte) {
 	return chacha20poly1305.Seal(key, nonce, ad, plaintext)
 }
 
-// AEADOpen returns (nil, false) on a tag mismatch, never partial or
-// forged plaintext, matching tls_aead_open's contract.
+// AEADOpen is the inverse of AEADSeal. It returns (nil, false) on a tag
+// mismatch, never unauthenticated plaintext.
 func AEADOpen(key [KeyLen]byte, nonce [IVLen]byte, ad, ciphertext []byte, tag [TagLen]byte) ([]byte, bool) {
 	return chacha20poly1305.Open(key, nonce, ad, ciphertext, tag)
 }

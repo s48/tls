@@ -1,13 +1,6 @@
-// Command tlsserver is a minimal TLS 1.3 server: it loads a
-// certificate and key from disk, listens, and answers every
-// connection's application data with one fixed HTTP/1.1 response. It
-// is fresh code -- not a port of anything in zeitlos, which has no
-// server -- wiring a server-role tls13.ConnT to real net.Conns.
-//
-// mTLS is mandatory: every client must present a certificate this
-// server verifies against -ca. Run `go run ./cmd/gencerts` first to
-// create certs/server.{pem,key} and certs/ca-client.pem -- see that
-// command's own header comment for how the whole PKI is made.
+// Command tlsserver is a minimal TLS 1.3 server that answers every
+// connection with one fixed HTTP/1.1 response. Clients must present a
+// certificate that -ca verifies; see cmd/gencerts.
 package main
 
 import (
@@ -90,12 +83,7 @@ func serve(raw net.Conn, certDER []byte, seed [32]byte, clientCAs *rootstore.Sto
 	conn := tls13.NewServer([][]byte{certDER}, seed)
 	conn.SetClientVerify(time.Now().Unix(), clientCAs.Find)
 
-	// logStatusChange prints every transition Status reports (there
-	// are at most three: handshaking -> established, then ->
-	// closed, or handshaking/established -> failed), not just the
-	// final outcome -- this program's only real exercise of the
-	// enum's full range, since nothing else here calls Status
-	// except the loop guard and the explicit check below.
+	// logStatusChange prints every change of status.
 	remote := raw.RemoteAddr()
 	lastStatus := conn.Status()
 	logStatusChange := func() {
@@ -126,13 +114,8 @@ func serve(raw net.Conn, certDER []byte, seed [32]byte, clientCAs *rootstore.Sto
 				fmt.Fprintf(os.Stderr, "%s: tls: %v\n", remote, err)
 				return
 			}
-			// Established() AND peerAuthOk gate Send/inbound data
-			// inside the package itself (see ConnT.Send's own
-			// comment for why that pair is never collapsed into
-			// one flag); checking Status() == StatusEstablished
-			// here too, before trusting appData at all, is this
-			// program's own belt-and-suspenders echo of the same
-			// discipline, not a requirement ProcessIncoming lacks.
+			// ProcessIncoming only returns data once established; this is
+			// an extra check.
 			if conn.Status() == tls13.StatusEstablished && !sentResponse && 0 < len(appData) {
 				sentResponse = true
 				body := "hello from tlsserver\n"
@@ -148,9 +131,7 @@ func serve(raw net.Conn, certDER []byte, seed [32]byte, clientCAs *rootstore.Sto
 				if writeErr != nil {
 					return
 				}
-				// "Connection: close" at the HTTP layer needs a
-				// close_notify at the TLS layer too, or the client
-				// sits waiting for more.
+				// Without a close_notify the client would wait for more.
 				closeOut, _ := conn.Close()
 				raw.Write(closeOut)
 				logStatusChange()

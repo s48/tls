@@ -14,9 +14,8 @@ func TestLoadEmbedded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	// Most of a real-world CA bundle is still RSA-keyed, which this
-	// build does not parse at all, so Failed() is expected to be the
-	// majority of the bundle, not an anomaly.
+	// Most of the bundle's keys are RSA, which is not supported, so a
+	// majority of failures is expected.
 	if s.Count() < 30 {
 		t.Fatalf("only %d roots parsed (failed=%d), expected > 30", s.Count(), s.Failed())
 	}

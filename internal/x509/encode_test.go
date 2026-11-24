@@ -71,16 +71,12 @@ func TestBuildSelfSignedEd25519RoundTrip(t *testing.T) {
 				t.Error("ValidAt(notAfter+1) = true, want false")
 			}
 
-			// Independently verify the signing step: Signature must
-			// be a valid Ed25519 signature by pub over TBS, checked
-			// with this package's own existing Verify, not just by
-			// trusting that Parse accepted the certificate's shape.
+			// Check the signature, not just the shape.
 			if !ed25519.Verify(pub[:], c.TBS, c.Signature) {
 				t.Error("ed25519.Verify(pub, cert.TBS, cert.Signature) = false, want true")
 			}
 
-			// Independent, far stricter parser: stdlib's crypto/x509
-			// should also accept this as well-formed DER, test-only.
+			// Stdlib should accept it too.
 			_, err := gostdx509.ParseCertificate(der)
 			if err != nil {
 				t.Errorf("stdlib crypto/x509.ParseCertificate rejected the generated certificate: %v", err)
@@ -90,10 +86,7 @@ func TestBuildSelfSignedEd25519RoundTrip(t *testing.T) {
 }
 
 func TestCivilFromDaysRoundTrip(t *testing.T) {
-	// Round-trip civilFromDays against dates.go's own daysFromCivil
-	// across a range spanning the certificate validity windows this
-	// package actually generates (notBefore/notAfter land in
-	// 2020-2035), plus the epoch itself as a boundary case.
+	// civilFromDays and daysFromCivil are inverses.
 	cases := []struct{ y, m, d int }{
 		{1970, 1, 1},
 		{2000, 2, 29}, // leap year

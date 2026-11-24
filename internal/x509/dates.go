@@ -8,12 +8,7 @@ func digits2(p []byte) (int, bool) {
 }
 
 // daysFromCivil returns the number of days from 1970-01-01 to y-m-d,
-// proleptic Gregorian.
-//
-// Howard Hinnant's civil-from-days: exact for the whole range, no
-// table, no loop. Ported from zeitlos's x509.c days_from_civil, not
-// reimplemented via time.Date, since the point is porting the
-// from-scratch conversion the C uses.
+// using Howard Hinnant's algorithm. Ported from zeitlos.
 func daysFromCivil(y, m, d int) int64 {
 	yy := int64(y)
 	if m <= 2 {

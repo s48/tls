@@ -69,7 +69,7 @@ func clientAfterServerHello(t *testing.T, trusted *selfsigned.IdentityT) *ConnT 
 }
 
 // A man in the middle proves possession of its own key, then swaps in
-// the real server's (public) certificate. This used to establish.
+// the real server's certificate.
 func TestClientRejectsCertificateSwap(t *testing.T) {
 	real, evil := newIdentity(t), newIdentity(t)
 	for _, swap := range []bool{false, true} {
@@ -88,8 +88,7 @@ func TestClientRejectsCertificateSwap(t *testing.T) {
 		}
 	}
 
-	// The same sequence, honestly, has to work for the above to mean
-	// anything.
+	// The honest sequence must work.
 	c := clientAfterServerHello(t, real)
 	feedMsg(c, hsEncryptedExtensions, []byte{0, 0})
 	feedMsg(c, hsCertificateRequest, certificateRequestMsg)
@@ -105,8 +104,7 @@ func TestClientRejectsCertificateSwap(t *testing.T) {
 	}
 }
 
-// The server-role counterpart: a second Certificate is rejected for
-// arriving at all, before its chain is considered.
+// The same for a server: a second Certificate is never accepted.
 func TestServerRejectsCertificateSwap(t *testing.T) {
 	a, b, own := newIdentity(t), newIdentity(t), newIdentity(t)
 	for _, swap := range []bool{false, true} {
@@ -128,8 +126,7 @@ func TestServerRejectsCertificateSwap(t *testing.T) {
 	}
 }
 
-// Every state accepts only its own message; everything else, known or
-// not, is rejected before its body is even looked at.
+// Every state accepts only its own message.
 func TestUnexpectedHandshakeMessages(t *testing.T) {
 	type keyT struct {
 		server bool
@@ -176,8 +173,7 @@ func TestHandshakeDataSpanningKeyChange(t *testing.T) {
 	}
 }
 
-// Forged plaintext records after encryption starts; a plaintext
-// close_notify used to close an established connection cleanly.
+// Forged plaintext records after encryption starts.
 func TestPlaintextAfterEncryption(t *testing.T) {
 	const unexpected = "tls13: unexpected plaintext record"
 	for _, tc := range []struct {

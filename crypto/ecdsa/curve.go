@@ -2,11 +2,7 @@ package ecdsa
 
 import "tls13/crypto/bignum"
 
-// Domain parameters, transcribed directly from ecdsa.c (which itself notes
-// these were GENERATED, not hand-transcribed, to avoid exactly the kind of
-// error a manual re-typing risks). Little-endian 32-bit limbs, the same
-// representation bignum.IntT stores internally, so bignum.FromLimbs loads
-// them with a straight copy.
+// Domain parameters, as little-endian 32-bit limbs.
 
 var p256P = []uint32{
 	0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0x00000000,
@@ -63,17 +59,8 @@ const (
 	P384
 )
 
-// curveParamsT holds one curve's domain parameters as bignum.IntT
-// values, plus what repeated field/order multiplication needs (see
-// bignum.MontCtx): pCtx for p, nCtx for n, and aMont/bMont, the curve
-// coefficients a=p-3 and b in Montgomery form, since pointDouble/
-// pointAdd add them directly to Montgomery-form products (Montgomery
-// form is linear under addition, so the coefficient has to already
-// be in that form too -- see ecdsa.go's own comments). Precomputing
-// these once here, instead of recomputing a per Verify call as
-// before, is a free extra win. gx/gy stay ordinary: scalarMult
-// converts its own point argument internally, so nothing else needs
-// a Montgomery-form base point.
+// curveParamsT holds one curve's domain parameters. aMont and bMont,
+// the curve coefficients, are in Montgomery form.
 type curveParamsT struct {
 	bytes           int
 	p, n, b, gx, gy bignum.IntT
@@ -115,8 +102,7 @@ func curveFor(id CurveT) *curveParamsT {
 	}
 }
 
-// PointLen returns the length in bytes of an uncompressed point for curve,
-// including the leading 0x04.
+// PointLen returns the length of an uncompressed point, with its 0x04.
 func PointLen(curve CurveT) int {
 	if curve == P384 {
 		return 97

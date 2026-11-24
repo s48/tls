@@ -18,12 +18,8 @@ func hb(t *testing.T, s string) []byte {
 	return b
 }
 
-// These vectors cover the same message-length cases RFC 8032 Section 7.1's
-// named test vectors do (empty, 1 octet, 2 octets, 1023 octets), but were
-// generated fresh with Python's `cryptography` library (an independent,
-// OpenSSL-backed Ed25519 implementation) rather than hand-transcribed from
-// the RFC, to avoid hex-transcription errors creeping into the oracle
-// itself.
+// These cover the message lengths of RFC 8032 section 7.1's vectors,
+// but were generated with Python's `cryptography` library.
 func TestKnownVectors(t *testing.T) {
 	cases := []struct {
 		name string
@@ -68,15 +64,9 @@ func TestKnownVectors(t *testing.T) {
 	}
 }
 
-// TestLongMessage covers a message spanning several SHA-512 blocks (the
-// 1023-octet case RFC 8032 Section 7.1 also tests). The message bytes are
-// generated deterministically in Go rather than pasted as a multi-KB hex
-// literal, which is itself an easy place to introduce a silent
-// transcription error (as happened on the first attempt at this test: a
-// hand-copied 1023-byte hex string got truncated to 772 bytes, which
-// Python's `cryptography` library confirmed was the actual problem, not
-// the production code). pub/sig were generated once, for exactly this
-// message, with that same library.
+// TestLongMessage covers several SHA-512 blocks. The message is
+// generated here, and pub and sig came from Python's `cryptography`
+// library.
 func TestLongMessage(t *testing.T) {
 	msg := make([]byte, 1023)
 	for i := range msg {
@@ -137,10 +127,7 @@ func TestCrossCheckAgainstStdlib(t *testing.T) {
 	}
 }
 
-// TestMalleability constructs S' = S + L (still a valid 32-byte encoding
-// mod 2^256 even though S' mod L == S) and confirms Verify rejects it: a
-// correct implementation must check S < L literally, not just use S mod L
-// in the scalar multiplication.
+// TestMalleability checks that Verify rejects S + L.
 func TestMalleability(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -177,10 +164,6 @@ func TestInputLengthValidation(t *testing.T) {
 	}
 }
 
-// BenchmarkSign and BenchmarkVerify measure this package's own
-// Sign/Verify end to end (scalarMult's Montgomery-form ladder,
-// pointAdd, and -- Sign only -- the single scalarL multiply; see
-// those functions' own comments).
 func BenchmarkSign(b *testing.B) {
 	var seed [32]byte
 	rand.Read(seed[:])

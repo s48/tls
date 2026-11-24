@@ -27,10 +27,8 @@ func intToBig(a IntT) *big.Int {
 	return new(big.Int).SetBytes(b)
 }
 
-// oddRandomBig returns a random odd positive integer with exactly `bits`
-// significant bits (top bit set, so it is "normalised" in bignum.go's
-// sense) unless normalise is false, in which case the top bit is left to
-// chance.
+// oddRandomBig returns a random odd integer with exactly `bits` bits,
+// or at most that many if normalise is false.
 func oddRandomBig(rng *rand.Rand, bits int, normalise bool) *big.Int {
 	n := new(big.Int).Rand(rng, new(big.Int).Lsh(big.NewInt(1), uint(bits)))
 	n.SetBit(n, 0, 1) // odd
@@ -94,20 +92,14 @@ func TestModExpCrossCheckRandomExponent(t *testing.T) {
 	}
 }
 
-// TestModExpUnnormalisedModulus reproduces the exact historical bug in
-// bignum.c: a modulus whose top limb does not have its top bit set (i.e.
-// not "normalised") must still produce a correct result. Taking the R^2
-// shortcut unconditionally for such a modulus silently produced zero.
+// A modulus without its top limb's top bit set must not take
+// montSetup's R - m shortcut.
 func TestModExpUnnormalisedModulus(t *testing.T) {
 	cases := []struct {
 		mod, base, exp int64
 		want           int64
 	}{
-		// 497 = 7 * 71, an odd but unnormalised 9-bit modulus (needs 9
-		// bits but the top bit of its top limb, bit 31, is unset since
-		// 497 < 2^31). The original C bug: the unconditional shortcut
-		// assumed the top bit of the top LIMB was set, which is false
-		// for any modulus under 2^31.
+		// 497 = 7 * 71.
 		{497, 3, 5, 3 * 3 * 3 * 3 * 3 % 497}, // 3^5 mod 497
 		{497, 10, 13, 0},                     // filled in below
 		{3, 2, 10, 0},                        // tiny modulus
@@ -130,9 +122,7 @@ func TestModExpUnnormalisedModulus(t *testing.T) {
 
 		got, err := ModExp(base, exp, mod)
 		if c.mod == 1 {
-			// Any base/exp mod 1 is 0; mod=1 has no odd/even issue
-			// (1 is odd) but is a degenerate case the C comments
-			// explicitly call out as harmless.
+			// Anything mod 1 is 0; degenerate but harmless.
 			if err != nil {
 				t.Fatalf("mod=1: unexpected error: %v", err)
 			}
@@ -151,9 +141,7 @@ func TestModExpUnnormalisedModulus(t *testing.T) {
 	}
 }
 
-// TestModExpUnnormalisedWideModulus exercises an unnormalised modulus
-// much wider than one limb (2^2000+1 has its top limb's top bit unset),
-// the second historical repro case named in bignum.c's comments.
+// The same, with a modulus much wider than one limb.
 func TestModExpUnnormalisedWideModulus(t *testing.T) {
 	m := new(big.Int).Lsh(big.NewInt(1), 2000)
 	m.Add(m, big.NewInt(1)) // 2^2000 + 1, odd, unnormalised (bits=2001, not a multiple of 32)
@@ -185,10 +173,7 @@ func TestModExpRefusesBaseAtOrAboveModulus(t *testing.T) {
 		}
 	}
 
-	// A base strictly less than an unnormalised modulus occupying the
-	// same number of limbs must NOT be refused by a limb-count-based
-	// check -- regression guard matching the C's own documented first
-	// bug ("the first version tested base->n > m->n").
+	// A base below the modulus but with as many limbs must be accepted.
 	base, _ := FromBytes(big.NewInt(496).Bytes())
 	_, err := ModExp(base, exp, m)
 	if err != nil {
@@ -252,13 +237,8 @@ func TestCmp(t *testing.T) {
 	}
 }
 
-// montTestModuli mirrors the real odd primes MontCtx exists for --
-// curve25519/ed25519's field prime, ed25519's scalar order, and
-// P-256/P-384's field primes and orders (crypto/curve25519's
-// p25519, crypto/ed25519's p25519/scalarL, crypto/ecdsa's
-// p256P/p256N/p384P/p384N) -- duplicated here as plain limb literals
-// rather than importing those packages, to keep this package's own
-// tests independent of its consumers.
+// montTestModuli are the primes the elliptic-curve packages use, copied
+// so as not to import them.
 var montTestModuli = []struct {
 	name string
 	m    IntT
@@ -291,10 +271,8 @@ var montTestModuli = []struct {
 	})},
 }
 
-// TestMontCtxRoundTrip checks FromMont(ToMont(a)) == a for random a
-// in [0, m), against each real modulus MontCtx exists for, plus a
-// handful of random odd moduli at varying widths (MontCtx's contract
-// doesn't depend on m being any particular prime, just odd).
+// TestMontCtxRoundTrip checks FromMont(ToMont(a)) == a, also for odd
+// moduli that are not prime.
 func TestMontCtxRoundTrip(t *testing.T) {
 	rng := rand.New(rand.NewSource(10))
 
@@ -324,9 +302,7 @@ func TestMontCtxRoundTrip(t *testing.T) {
 	}
 }
 
-// TestMontCtxMulMod cross-checks MulMod (on Montgomery-form operands)
-// against math/big's plain (a*b) mod m, for the same moduli
-// TestMontCtxRoundTrip uses.
+// TestMontCtxMulMod cross-checks MulMod against math/big.
 func TestMontCtxMulMod(t *testing.T) {
 	rng := rand.New(rand.NewSource(11))
 
@@ -361,9 +337,6 @@ func TestMontCtxMulMod(t *testing.T) {
 	}
 }
 
-// TestMustMontCtxPanicsOnEvenModulus confirms MustMontCtx actually
-// panics rather than silently swallowing NewMontCtx's error -- the
-// one behavior that distinguishes it from NewMontCtx itself.
 func TestMustMontCtxPanicsOnEvenModulus(t *testing.T) {
 	defer func() {
 		if recover() == nil {
@@ -373,13 +346,7 @@ func TestMustMontCtxPanicsOnEvenModulus(t *testing.T) {
 	MustMontCtx(FromUint64(4))
 }
 
-// BenchmarkMulModOld and BenchmarkMulModMont measure the concrete
-// speedup this package's own history only ever described
-// qualitatively ("markedly slower than even the math/big naive
-// version"): the bit-at-a-time MulMod (Mod(Mul(a,b),m), still here
-// and still what any caller not using a MontCtx gets) against
-// MontCtx.MulMod, for p25519 -- the real modulus curve25519/ed25519
-// repeatedly multiply against.
+// These compare bit-at-a-time MulMod with MontCtx.MulMod.
 func BenchmarkMulModOld(b *testing.B) {
 	m := montTestModuli[0].m // p25519
 	rng := rand.New(rand.NewSource(20))

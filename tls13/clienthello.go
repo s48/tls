@@ -1,18 +1,9 @@
 package tls13
 
-// clientHelloSuffix is every byte of the ClientHello body that never
-// varies between connections: cipher_suites (TLS_CHACHA20_POLY1305_SHA256
-// only), legacy_compression_methods (null), and the extensions
-// supported_versions (TLS 1.3 only), supported_groups (x25519 only),
-// signature_algorithms (in the exact order the certificate verifier,
-// handleCertificateVerify, actually implements them -- RSA is not
-// among them; this build does not support RSA signatures at all),
-// and key_share up to but not including the 32-byte public key itself
-// (which varies, but is always exactly 32 bytes, so the lengths
-// around it -- including the 2-byte extensions block length, 0x0045
-// -- are still constant). No server_name (the server doesn't use
-// SNI to pick a certificate) and no ALPN (this client never speaks
-// HTTP) are sent.
+// clientHelloSuffix is the part of the ClientHello that never varies,
+// from cipher_suites up to the public key in key_share.
+// signature_algorithms lists what verifyCertificateVerify implements.
+// There is no server_name or ALPN.
 var clientHelloSuffix = []byte{
 	0x00, 0x02, 0x13, 0x03, // cipher_suites: length 2, TLS_CHACHA20_POLY1305_SHA256
 	0x01, 0x00, // legacy_compression_methods: length 1, null
@@ -28,19 +19,14 @@ var clientHelloSuffix = []byte{
 	0x00, 0x33, 0x00, 0x26, 0x00, 0x24, 0x00, 0x1d, 0x00, 0x20, // key_share: x25519, key length 32
 }
 
-// buildClientHello writes the ClientHello body (everything after the
-// 4-byte handshake header) into w. Ported from tls.c's
-// build_client_hello.
+// buildClientHello writes the ClientHello body into w.
 func buildClientHello(core *ConnT, w *writeBufferT) {
 
 	w.u16(0x0303) // legacy_version, always TLS 1.2 here
 	w.Write(core.clientRandom[:])
 
-	// A 32-byte legacy_session_id, plus the dummy ChangeCipherSpec
-	// sent after this (see Start), is "middlebox compatibility mode"
-	// (RFC 8446 appendix D.4): both exist so the connection looks
-	// like a TLS 1.2 resumption to middleboxes that would otherwise
-	// drop it.
+	// A 32-byte legacy_session_id, with the dummy ChangeCipherSpec sent in
+	// Start, is middlebox compatibility mode (RFC 8446 appendix D.4).
 	w.u8(32)
 	w.Write(core.sessionID[:])
 

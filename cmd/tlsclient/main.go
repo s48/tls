@@ -1,12 +1,6 @@
-// Command tlsclient is a minimal TLS 1.3 client: it connects, does
-// the handshake, sends a bare HTTP/1.1 GET, and prints whatever the
-// server sends back. It is fresh code -- not a port of web.c's
-// browser/HTTP glue -- wiring the tls13 package to a real net.Conn.
-//
-// mTLS is mandatory: this client always presents a certificate. Run
-// `go run ./cmd/gencerts` first to create certs/ca-server.pem and
-// certs/client.{pem,key} -- see that command's own header comment
-// for how the whole PKI is made.
+// Command tlsclient is a minimal TLS 1.3 client: it connects, sends an
+// HTTP/1.1 GET, and prints the response. It always presents a
+// certificate; see cmd/gencerts.
 package main
 
 import (

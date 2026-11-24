@@ -7,17 +7,8 @@ import (
 	"tls13/crypto/sha256"
 )
 
-// TestHandleServerFinishedRequiresCertificateVerify is a regression
-// test for an asymmetry the server role already guarded against
-// (clientCertVerified, now peerCertVerified) but the client role did
-// not: a server that sends Certificate and then jumps straight to
-// Finished, skipping CertificateVerify entirely, used to authenticate
-// as if the chain had been proven -- handleServerFinished only ever
-// checked havePeerLeaf. Drives handleServerFinished directly (a
-// package-internal test, so it can reach into a client-role ConnT's
-// state) with a genuine, correctly-computed Finished MAC, so this is
-// checking the real certificate-completeness gate, not a stand-in
-// for it.
+// TestHandleServerFinishedRequiresCertificateVerify checks that a valid
+// Finished is not enough without a CertificateVerify.
 func TestHandleServerFinishedRequiresCertificateVerify(t *testing.T) {
 	c := New("host")
 
@@ -35,8 +26,7 @@ func TestHandleServerFinishedRequiresCertificateVerify(t *testing.T) {
 	thBefore := ([32]byte)(snapshot.Sum())
 	validFinished := Finished(serverHSSecret, thBefore)
 
-	// Certificate arrived and parsed, but CertificateVerify never
-	// did -- peerCertVerified is left at its zero value.
+	// Certificate arrived but CertificateVerify did not.
 	c.havePeerLeaf = true
 
 	c.handleServerFinished(validFinished[:])

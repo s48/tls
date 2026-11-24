@@ -1,10 +1,8 @@
 package chacha20poly1305
 
-// poly1305Blocks ports monocypher.c's poly_blocks: the core (h+c)*r
-// reduction-mod-(2^130-5) step, operating on whole 16-byte blocks of in.
-// end is 1 for ordinary (full, unpadded) blocks and 0 for the final block
-// when a padding "1" byte was appended short of a full 16 bytes, exactly as
-// crypto_poly1305_update/_final use it.
+// poly1305Blocks computes h = (h+c)*r mod 2^130-5 for each 16-byte
+// block c of in. end is 1 for ordinary blocks and 0 for a final block
+// that already has its padding "1" byte.
 func poly1305Blocks(h *[5]uint32, r [4]uint32, in []byte, end uint32) {
 	r0, r1, r2, r3 := r[0], r[1], r[2], r[3]
 	rr0 := (r0 >> 2) * 5
@@ -46,10 +44,8 @@ func poly1305Blocks(h *[5]uint32, r [4]uint32, in []byte, end uint32) {
 	h[0], h[1], h[2], h[3], h[4] = h0, h1, h2, h3, h4
 }
 
-// Poly1305T ports monocypher.c's crypto_poly1305_ctx: Poly1305 fed
-// incrementally, so a caller can Hash any number of times, in any chunking,
-// before reading Result — chunking never changes the result, exactly as
-// crypto_poly1305_update/_final buffer partial blocks across calls.
+// Poly1305T is an incremental Poly1305. How the input is divided into
+// Hash calls does not affect the result.
 type Poly1305T struct {
 	h      [5]uint32
 	r      [4]uint32
@@ -58,7 +54,7 @@ type Poly1305T struct {
 	buflen int
 }
 
-// NewPoly1305 clamps r and stashes pad exactly as crypto_poly1305_init does.
+// NewPoly1305 starts a MAC with the 32-byte key.
 func NewPoly1305(key []byte) Poly1305T {
 	var p Poly1305T
 	for i := 0; i < 4; i++ {
@@ -72,8 +68,7 @@ func NewPoly1305(key []byte) Poly1305T {
 	return p
 }
 
-// Hash absorbs msg, buffering any trailing partial block until a later
-// Hash call completes it or Result pads it, per crypto_poly1305_update.
+// Hash absorbs msg, buffering any trailing partial block.
 func (p *Poly1305T) Hash(msg []byte) {
 	if p.buflen > 0 {
 		n := copy(p.buf[p.buflen:], msg)
@@ -97,11 +92,8 @@ func (p *Poly1305T) Hash(msg []byte) {
 	}
 }
 
-// Pad flushes any buffered partial block as a zero-padded, complete block,
-// so the next Hash call starts at a fresh 16-byte boundary. Unlike Result's
-// final-block handling, this is just alignment padding: a caller such as
-// lockAuth uses it to mark the end of a field (ad, then cipherText) without
-// hashing a zero slice itself. A no-op if already on a boundary.
+// Pad zero-pads to a 16-byte boundary, to end a field. It does nothing
+// if already on one.
 func (p *Poly1305T) Pad() {
 	if p.buflen == 0 {
 		return
@@ -112,8 +104,7 @@ func (p *Poly1305T) Pad() {
 	p.buflen = 0
 }
 
-// Result pads and absorbs any buffered partial block, then finalizes the
-// MAC over everything hashed so far, per crypto_poly1305_final.
+// Result absorbs any partial block and returns the MAC.
 func (p *Poly1305T) Result() [16]byte {
 	if p.buflen != 0 {
 		var last [16]byte
@@ -122,8 +113,7 @@ func (p *Poly1305T) Result() [16]byte {
 		poly1305Blocks(&p.h, p.r, last[:], 0)
 	}
 
-	// check if we should subtract 2^130-5, via the corresponding carry
-	// propagation (ports crypto_poly1305_final verbatim).
+	// check if we should subtract 2^130-5, via the carry propagation
 	c := uint64(5)
 	for i := 0; i < 4; i++ {
 		c += uint64(p.h[i])

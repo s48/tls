@@ -1,8 +1,6 @@
 package x509
 
-// Object identifiers, contents only (no tag/length), exactly as
-// zeitlos's x509.c stores them. Comparing encoded bytes needs no
-// parser and cannot disagree with one.
+// Object identifiers, contents only (no tag or length).
 var (
 	oidECPublicKey      = []byte{0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01}
 	oidPrime256v1       = []byte{0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07}

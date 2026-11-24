@@ -1,11 +1,6 @@
 package tls13_test
 
-// Tests this repo's new server against Go's stdlib crypto/tls
-// client -- the direct mirror of conn_test.go's existing pattern
-// (which tests this repo's client against a reference crypto/tls
-// server), now reversed. stdlib crypto/tls is used here only, as the
-// approved plan allows: a fully independent implementation sharing no
-// code or assumptions with this package.
+// Tests of the server against a crypto/tls client.
 
 import (
 	"bytes"
@@ -21,16 +16,8 @@ import (
 	ix509 "tls13/internal/x509"
 )
 
-// TestServerAgainstStdlibClient dials this repo's new server with
-// Go's stdlib crypto/tls client, confirms the negotiated version and
-// cipher suite are exactly what this server supports, and exchanges
-// data in both directions. mTLS is mandatory, so the stdlib client
-// presents its own certificate too -- this is also the only place
-// that side of CertificateRequest/client-certificate verification is
-// exercised against a fully independent implementation PRESENTING
-// the cert, not just this repo's own client (serverconn_test.go's
-// tests only ever exercise the signing side with this repo's own
-// client-role ConnT).
+// TestServerAgainstStdlibClient checks the negotiated parameters and
+// exchanges data in both directions.
 func TestServerAgainstStdlibClient(t *testing.T) {
 	id, err := selfsigned.Generate("localhost", time.Now().Unix())
 	if err != nil {
@@ -75,10 +62,8 @@ func TestServerAgainstStdlibClient(t *testing.T) {
 		})
 	}()
 
-	// CipherSuites/CurvePreferences are deliberately left unset: this
-	// server's ServerHello only ever offers TLS_CHACHA20_POLY1305_SHA256
-	// and x25519, so stdlib's client has nothing else to negotiate to
-	// regardless of its own preferences.
+	// The server only accepts one suite and one group, so there is no need
+	// to restrict the client.
 	cfg := &tls.Config{
 		RootCAs:    pool,
 		ServerName: "localhost",
@@ -110,9 +95,7 @@ func TestServerAgainstStdlibClient(t *testing.T) {
 		t.Fatalf("client write: %v", err)
 	}
 
-	// 10s, matching every other deadline in this package: under
-	// go test -race, alongside the rest of the suite, a shorter one
-	// occasionally trips on race-instrumentation overhead alone.
+	// Shorter deadlines have failed under go test -race.
 	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	buf := make([]byte, 64)
 	n, err := conn.Read(buf)

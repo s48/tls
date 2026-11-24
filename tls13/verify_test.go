@@ -10,9 +10,7 @@ import (
 	"tls13/internal/x509"
 )
 
-// load reads one DER certificate from testdata/chain/<name>.der —
-// real OpenSSL-issued certificates, exercising this package's parser
-// and verifier against output it did not generate itself.
+// load reads one certificate, made with OpenSSL, from testdata/chain.
 func load(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "chain", name+".der"))
@@ -22,8 +20,7 @@ func load(t *testing.T, name string) []byte {
 	return data
 }
 
-// pickNow mirrors test_verify.c's pick_now: 30 days after the leaf's
-// notBefore, so the suite doesn't go stale on a fixed calendar date.
+// pickNow returns a time 30 days after the leaf's notBefore.
 func pickNow(t *testing.T, leaf []byte) int64 {
 	t.Helper()
 	c, err := x509.Parse(leaf)
@@ -33,9 +30,7 @@ func pickNow(t *testing.T, leaf []byte) int64 {
 	return c.NotBefore + 30*86400
 }
 
-// rootStore builds a RootFinderT over a fixed set of root DER blobs,
-// matching on encoded Subject DN byte-for-byte, exactly as
-// verify_root_fn does in the C.
+// rootStore makes a RootFinderT from DER certificates.
 func rootStore(roots ...[]byte) RootFinderT {
 	parsed := make([]*x509.CertificateT, 0, len(roots))
 	for _, r := range roots {
@@ -107,8 +102,7 @@ func TestRejectsSelfSignedRootFromServer(t *testing.T) {
 	leafr, interr, rootr := load(t, "leafr"), load(t, "interr"), load(t, "rootr")
 	now := pickNow(t, leafr)
 
-	// The simplest forged chain there is: the server supplies its
-	// own self-signed root, and nothing locally trusts it.
+	// The server supplies its own root, which nothing here trusts.
 	err := VerifyChain([][]byte{leafr, interr, rootr}, "example.test", now, noRoots)
 	if err == nil {
 		t.Error("accepted a self-signed root supplied by the server")
@@ -120,8 +114,7 @@ func TestRejectsNonCAIssuer(t *testing.T) {
 	now := pickNow(t, under)
 	roots := rootStore(rootr, roote)
 
-	// If this is accepted, anyone holding any valid certificate can
-	// issue certificates for every domain on the internet.
+	// An end-entity certificate must not act as a CA.
 	err := VerifyChain([][]byte{under, notca}, "under.test", now, roots)
 	if err == nil {
 		t.Error("accepted a non-CA certificate used as an issuer")
@@ -193,8 +186,8 @@ func TestRejectsStructural(t *testing.T) {
 }
 
 func TestP384Chain(t *testing.T) {
-	// The DigiCert "Hybrid ECC SHA384" shape: a P-384 intermediate
-	// signing a P-256 leaf with SHA-384, under a P-384 root.
+	// A P-384 intermediate signing a P-256 leaf with SHA-384, as DigiCert
+	// does.
 	leaf384, int384, root384 := load(t, "leaf384"), load(t, "int384"), load(t, "root384")
 	now := pickNow(t, leaf384)
 	roots := rootStore(root384)
@@ -221,16 +214,14 @@ func TestAnchorsEarlyWithoutSkippingAChecks(t *testing.T) {
 	now := pickNow(t, leaf)
 	roots := rootStore(root)
 
-	// Extra certificate after the anchor: the intermediate is issued
-	// by a root we hold, so everything beyond it is irrelevant — but
-	// the leaf's own signature must still be verified.
+	// The intermediate's issuer is a trusted root, so what follows it is
+	// ignored, but the leaf must still be verified.
 	err := VerifyChain([][]byte{leaf, inter, root}, "example.test", now, roots)
 	if err != nil {
 		t.Errorf("should anchor early and ignore the trailing certificate: %v", err)
 	}
 
-	// Break the leaf, below the anchor point. Anchoring must not let
-	// it through.
+	// Break the leaf, which is below the anchor.
 	tampered := append([]byte(nil), leaf...)
 	tampered[60] ^= 0x01
 	err = VerifyChain([][]byte{tampered, inter, root}, "example.test", now, roots)
@@ -239,16 +230,12 @@ func TestAnchorsEarlyWithoutSkippingAChecks(t *testing.T) {
 	}
 }
 
-// der encodes a single TLV with a short-form length, for building
-// synthetic signatures below.
+// derTLV encodes a TLV with a short-form length.
 func derTLV(tag byte, body []byte) []byte {
 	return append([]byte{tag, byte(len(body))}, body...)
 }
 
-// TestSelfSignedEd25519ChainVerifies checks the gap signatureOK had
-// until mTLS needed it closed: an Ed25519-signed certificate (the
-// only kind this project's own identities ever are) previously hit
-// "unknown signature algorithm" here.
+// TestSelfSignedEd25519ChainVerifies checks an Ed25519-signed chain.
 func TestSelfSignedEd25519ChainVerifies(t *testing.T) {
 	id, err := selfsigned.Generate("ed25519.example.test", time.Now().Unix())
 	if err != nil {
@@ -263,11 +250,8 @@ func TestSelfSignedEd25519ChainVerifies(t *testing.T) {
 	}
 }
 
-// TestVerifyClientChainIgnoresHostname confirms VerifyClientChain
-// does not check a hostname at all -- unlike VerifyChain, which
-// rejects the exact same chain/roots/now for a host the certificate's
-// SAN doesn't cover. A client certificate authenticates an identity,
-// not a hostname.
+// VerifyClientChain accepts a chain that VerifyChain rejects for its
+// hostname.
 func TestVerifyClientChainIgnoresHostname(t *testing.T) {
 	id, err := selfsigned.Generate("ed25519.example.test", time.Now().Unix())
 	if err != nil {
@@ -287,9 +271,7 @@ func TestVerifyClientChainIgnoresHostname(t *testing.T) {
 	}
 }
 
-// TestVerifyClientChainRejectsUnknownRoot confirms VerifyClientChain
-// still does real trust-chain verification -- dropping the hostname
-// check isn't dropping the rest of it too.
+// VerifyClientChain still checks trust.
 func TestVerifyClientChainRejectsUnknownRoot(t *testing.T) {
 	id, err := selfsigned.Generate("ed25519.example.test", time.Now().Unix())
 	if err != nil {
@@ -316,10 +298,7 @@ func TestEcdsaSplitAcceptsWellFormed(t *testing.T) {
 }
 
 func TestEcdsaSplitRejectsTrailingBytes(t *testing.T) {
-	// SEQUENCE { INTEGER 1, INTEGER 2, INTEGER 3 } — a third element
-	// after r and s, inside the SEQUENCE body. This is exactly the
-	// malleability-relevant case: the C's ecdsa_split checks that
-	// nothing follows the two INTEGERs within the SEQUENCE.
+	// SEQUENCE { INTEGER 1, INTEGER 2, INTEGER 3 }
 	one := derTLV(0x02, []byte{1})
 	two := derTLV(0x02, []byte{2})
 	three := derTLV(0x02, []byte{3})

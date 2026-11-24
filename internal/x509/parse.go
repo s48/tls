@@ -1,37 +1,23 @@
-// Package x509 parses X.509 certificates: enough of RFC 5280 to
-// decide whether a TLS server is who it says it is, and no more.
+// Package x509 parses X.509 certificates: enough of RFC 5280 to decide
+// whether a TLS peer is who it says it is.
 //
-// This is a direct port of zeitlos's x509.c/x509.h.
+// Parse says what a certificate claims, not whether it is true; chains
+// and signatures are checked in the tls13 package. Every []byte in a
+// CertificateT is a slice into the bytes it was parsed from.
 //
-// -- parsing only, in this file --
+// Deliberately not supported:
 //
-// Nothing here verifies a signature. Parse tells you what a
-// certificate CLAIMS; it says nothing about whether the claim is
-// true. Chain building and signature checking sit above this, in
-// the tls13 package.
-//
-// -- everything is a view --
-//
-// Every []byte field below is a slice into the caller's certificate
-// buffer. Nothing is copied and nothing is owned, so a *CertificateT is
-// only valid for as long as the bytes it was parsed from.
-//
-// -- what is deliberately not supported --
-//
-//   - No CN fallback for hostname matching. If a certificate has no
-//     subjectAltName it matches nothing, whatever its Common Name
-//     says.
-//   - No wildcards except a whole leftmost label. "*.a.com" is
-//     accepted; "www*.a.com" is not, and neither is "*.com".
-//   - No IP address SANs.
-//   - No name constraints, no policy constraints, no CRLs, no OCSP.
+//   - Matching the Common Name when there is no subjectAltName.
+//   - Wildcards other than a whole leftmost label.
+//   - IP address SANs.
+//   - Name constraints, policy constraints, CRLs and OCSP.
 package x509
 
 import (
 	"errors"
 )
 
-// X.509 key usage bit, matching zeitlos's X509_KU_KEY_CERT_SIGN.
+// X.509 key usage bit 5.
 const KeyUsageKeyCertSign = 0x0020
 
 // KeyAlgT identifies a SubjectPublicKeyInfo's key algorithm.
@@ -50,9 +36,6 @@ type SigAlgT int
 const (
 	SigUnknown SigAlgT = iota
 	SigECDSASHA256
-	// SHA-384 appears on real chains and is recognised so an
-	// unsupported-but-known algorithm can be reported as such rather
-	// than as a parse failure.
 	SigECDSASHA384
 	SigEd25519
 )
@@ -78,10 +61,8 @@ type CertificateT struct {
 	Version int // 1, 2 or 3
 	Serial  []byte
 
-	// Issuer and Subject as ENCODED DNs. Chain building compares these
-	// byte for byte (RFC 5280 allows comparison after normalisation;
-	// byte equality is stricter, and every real chain satisfies it
-	// because the child copies the parent's encoding).
+	// Encoded DNs, compared byte for byte. This is stricter than RFC 5280,
+	// but real chains satisfy it.
 	Issuer  []byte
 	Subject []byte
 
@@ -109,9 +90,8 @@ type CertificateT struct {
 	SAN                 []byte // the GeneralNames SEQUENCE contents
 }
 
-// Parse parses one DER certificate. A certificate that parses is not
-// a certificate that is trusted, or current, or for the right host —
-// it is only one whose bytes made sense.
+// Parse parses one DER certificate. That it parses does not make it
+// trusted, current, or for the right host.
 func Parse(data []byte) (*CertificateT, error) {
 	c := &CertificateT{}
 
@@ -122,21 +102,15 @@ func Parse(data []byte) (*CertificateT, error) {
 	c.Raw = certTLVs[0].Whole
 
 	// Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm,
-	// signatureValue } -- always exactly these three fields, so one
-	// ParseTLVs call (with the expected tags given to it directly)
-	// replaces reading each field in turn and separately checking
-	// for trailing data afterward: anything else in the SEQUENCE
-	// shows up as a shape mismatch right here.
+	// signatureValue }
 	certParts, err := ParseTLVs(certTLVs[0].Body, TagSequence, TagSequence, TagBitString)
 	if err != nil {
 		return nil, errors.New("malformed certificate")
 	}
 	c.TBS = certParts[0].Whole
 
-	// Body has an optional version at the front which defaults to v1,
-	// which hasn't been used in a long time.  So we don't bother to
-	// parse v1 certificates.
-	// version serialNumber signature issuer validity subject subjectPublicKeyInfo
+	// The version is optional and defaults to v1, which is long obsolete.
+	// Only v3 is parsed, and it needs a version.
 	tbsFields, err := ParseTLVs(certParts[0].Body, Ctx(0), TagInteger, TagSequence, TagSequence, TagSequence, TagSequence, TagSequence, Ctx(3), TagRepeat)
 	if err != nil {
 		return nil, errors.New("malformed tbsCertificate")
@@ -155,8 +129,7 @@ func Parse(data []byte) (*CertificateT, error) {
 	}
 	c.Serial = tbsFields[1].Body
 
-	// The inner signature algorithm. RFC 5280 requires it to equal
-	// the outer one; a mismatch is checked once both are known.
+	// The inner signature algorithm, compared with the outer one below.
 	sigAlgTLVs, err := ParseTLVs(tbsFields[2].Body, TagOID, TagStop)
 	if err != nil {
 		return nil, errors.New("no inner signature algorithm")
@@ -190,7 +163,7 @@ func Parse(data []byte) (*CertificateT, error) {
 		return nil, err
 	}
 
-	// We only parse v3, so what is left is just extensions.
+	// What is left is extensions.
 	for _, f := range tbsFields[7:] {
 		extTLVs, err := ParseTLVs(f.Body, TagSequence)
 		if err != nil {
@@ -209,11 +182,8 @@ func Parse(data []byte) (*CertificateT, error) {
 		return nil, errors.New("no signature algorithm")
 	}
 
-	// RFC 5280 section 4.1.1.2: the two algorithm identifiers must
-	// match. The inner one is covered by the signature, the outer
-	// one is not, so an attacker can rewrite the outer freely.
-	// Believing it over the inner is how a verifier is talked into
-	// using a weaker algorithm than the issuer chose.
+	// The two must match (RFC 5280 section 4.1.1.2). Only the inner one is
+	// covered by the signature, so the outer one could be rewritten.
 	if sigAlgFromOID(sigParts[0].Body) != c.SigAlg {
 		return nil, errors.New("signature algorithm mismatch between tbs and certificate")
 	}
@@ -227,9 +197,8 @@ func Parse(data []byte) (*CertificateT, error) {
 	return c, nil
 }
 
-// parseExtensions parses the v3 extensions that are acted on:
-// basicConstraints, keyUsage, subjectAltName. An unrecognised
-// CRITICAL extension causes the certificate to be refused.
+// parseExtensions parses basicConstraints, keyUsage and subjectAltName.
+// An unrecognised critical extension is an error.
 func parseExtensions(c *CertificateT, exts []byte) error {
 	extTLVs, err := ParseTLVs(exts, TagSequence, TagRepeat)
 	if err != nil {
@@ -243,11 +212,7 @@ func parseExtensions(c *CertificateT, exts []byte) error {
 		}
 		oid := fields[0].Body
 
-		// The critical flag is OPTIONAL and DEFAULT FALSE: if it's
-		// present it's the second field and the value is the third,
-		// otherwise the value is the second -- checked directly on
-		// the pre-parsed fields rather than a trial Expect that must
-		// be undone if there turns out to be no BOOLEAN.
+		// The critical flag is optional and defaults to false.
 		critical := false
 		valIdx := 1
 		if fields[1].Tag == TagBoolean {
@@ -289,21 +254,10 @@ func parseExtensions(c *CertificateT, exts []byte) error {
 				return errors.New("malformed keyUsage")
 			}
 			ku := kuSeq[0].Body
-			// keyUsage is the one BIT STRING here with a non-zero
-			// unused-bit count in practice, so it is unpacked by hand
-			// rather than through BitString.
-			//
-			// And the bit order is the trap. X.509 numbers keyUsage
-			// bits from 0, and DER puts bit 0 in the MOST significant
-			// position of the first octet -- so keyCertSign, bit 5,
-			// is mask 0x04 of byte 0, not 0x20. Reading the octet as a
-			// little-endian bitmask gives an answer that is wrong for
-			// every usage except the ones that happen to be
-			// symmetric, and the visible symptom is a CA that appears
-			// not to be allowed to sign certificates.
-			//
-			// Normalised here so that KeyUsage* constants are plain
-			// (1 << n) and nothing above this has to think about it.
+			// Unpacked by hand, as BitString requires whole bytes. DER puts
+			// bit 0 in the most significant position, so keyCertSign, bit
+			// 5, is mask 0x04 of the first byte. Normalised so that bit n
+			// is 1 << n.
 			if 2 <= len(ku) {
 				c.HasKeyUsage = true
 				bits := ku[1:]
@@ -324,13 +278,8 @@ func parseExtensions(c *CertificateT, exts []byte) error {
 			c.SAN = sanSeq[0].Body
 
 		case critical:
-			// An unrecognised CRITICAL extension means the issuer
-			// said this certificate must not be used by software that
-			// does not understand it. Ignoring it is exactly what
-			// "critical" forbids. Name constraints are the case that
-			// matters: a CA restricted to one domain, whose
-			// restriction this code cannot enforce, must not be
-			// treated as unrestricted.
+			// Name constraints, for example, which cannot be enforced here
+			// and so must not be ignored.
 			return errors.New("certificate has a critical extension we cannot honour")
 		}
 	}
@@ -378,9 +327,7 @@ func parseSPKI(c *CertificateT, spki []byte) error {
 			return errors.New("EC key is on a curve this build does not support (only P-256 and P-384)")
 		}
 
-		// Uncompressed point only. The compressed forms need a square
-		// root in the field to decode, and nothing on the public web
-		// uses them.
+		// Uncompressed points only.
 		if len(payload) != want || payload[0] != 0x04 {
 			return errors.New("EC point is not in uncompressed form")
 		}
@@ -388,8 +335,7 @@ func parseSPKI(c *CertificateT, spki []byte) error {
 		c.ECPoint = payload
 
 	case OIDIs(oid, oidEd25519):
-		// Ed25519 (RFC 8410): no parameters, and the key is the 32
-		// bytes of the BIT STRING.
+		// RFC 8410: no parameters, and a 32-byte key.
 		if len(payload) != 32 {
 			return errors.New("Ed25519 key is not 32 bytes")
 		}
@@ -426,9 +372,8 @@ func (c *CertificateT) ValidAt(now int64) bool {
 	return c.NotBefore <= now && now <= c.NotAfter
 }
 
-// IssuedBy reports whether parent's Subject equals child's Issuer. A
-// necessary condition for a chain link, nowhere near a sufficient
-// one — the signature check is what makes it mean something.
+// IssuedBy reports whether parent's Subject equals child's Issuer: a
+// necessary condition for a chain link, but not a sufficient one.
 func IssuedBy(child, parent *CertificateT) bool {
 	return len(child.Issuer) == len(parent.Subject) &&
 		string(child.Issuer) == string(parent.Subject)

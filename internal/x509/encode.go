@@ -1,19 +1,13 @@
-// This file is the inverse of der.go: it builds DER-encoded elements
-// rather than reading them. It exists to let Go code construct an
-// X.509 certificate (BuildSelfSignedEd25519) without ever going
-// through Go's own crypto/x509 encoder, matching every other
-// production file in this repo.
+// The inverse of der.go: building DER elements, and certificates from
+// them.
+
 package x509
 
 import (
 	"tls13/crypto/ed25519"
 )
 
-// EncodeTLV wraps body in a DER tag-length header. The length is
-// always the minimal (shortest) form der.go's own readHeader accepts
-// -- a single byte under 0x80, or the fewest long-form length bytes
-// otherwise -- so anything built here round-trips through this
-// package's own decoder.
+// EncodeTLV adds a tag and a minimal length to body.
 func EncodeTLV(tag byte, body []byte) []byte {
 	length := encodeLength(len(body))
 	out := make([]byte, 0, 1+len(length)+len(body))
@@ -58,14 +52,10 @@ func concatBytes(parts [][]byte) []byte {
 func EncodeSequence(parts ...[]byte) []byte { return EncodeTLV(TagSequence, concatBytes(parts)) }
 func EncodeSet(parts ...[]byte) []byte      { return EncodeTLV(TagSet, concatBytes(parts)) }
 
-// EncodeOID wraps raw -- an OID's already-encoded content bytes, such
-// as one of oids.go's literals -- in an OID tag.
+// EncodeOID adds an OID tag and length to raw.
 func EncodeOID(raw []byte) []byte { return EncodeTLV(TagOID, raw) }
 
-// EncodeInteger DER-encodes a non-negative big-endian magnitude: any
-// redundant leading zero bytes already present are stripped first,
-// then a single 0x00 is added back only if the remaining top bit is
-// set (the sign-padding Uint's reader also expects, in reverse).
+// EncodeInteger encodes a non-negative big-endian magnitude.
 func EncodeInteger(v []byte) []byte {
 	for 1 < len(v) && v[0] == 0 {
 		v = v[1:]
@@ -81,8 +71,7 @@ func EncodeInteger(v []byte) []byte {
 	return EncodeTLV(TagInteger, v)
 }
 
-// EncodeBoolean DER-encodes a BOOLEAN: 0x00 for false, 0xFF for true
-// (DER requires all-ones, not just non-zero, for true).
+// EncodeBoolean encodes a BOOLEAN; DER requires 0xFF for true.
 func EncodeBoolean(b bool) []byte {
 	v := byte(0x00)
 	if b {
@@ -91,8 +80,7 @@ func EncodeBoolean(b bool) []byte {
 	return EncodeTLV(TagBoolean, []byte{v})
 }
 
-// EncodeBitString DER-encodes a BIT STRING: the unused-bits count
-// octet, then data.
+// EncodeBitString encodes a BIT STRING.
 func EncodeBitString(data []byte, unusedBits byte) []byte {
 	body := make([]byte, 1+len(data))
 	body[0] = unusedBits
@@ -100,9 +88,7 @@ func EncodeBitString(data []byte, unusedBits byte) []byte {
 	return EncodeTLV(TagBitString, body)
 }
 
-// civilFromDays is Howard Hinnant's days-to-civil-date conversion --
-// the inverse of dates.go's daysFromCivil, by the same algorithm
-// (same era/yoe/doy/doe structure), so the two round-trip exactly.
+// civilFromDays is the inverse of daysFromCivil.
 func civilFromDays(z int64) (y, m, d int) {
 	z += 719468
 	var era int64
@@ -133,11 +119,7 @@ func pad2(n int) []byte {
 	return []byte{byte('0' + (n/10)%10), byte('0' + n%10)}
 }
 
-// EncodeUTCTime DER-encodes unixSeconds as a UTCTime (YYMMDDHHMMSSZ),
-// the inverse of dates.go's parseTime UTCTime branch. Only valid for
-// years whose 2-digit form parseTime maps back correctly (2000-2049
-// via 00-49, 1950-1999 via 50-99) -- every date this package's own
-// certificate builder uses falls in 2000-2049.
+// EncodeUTCTime encodes a time between 1950 and 2049 as a UTCTime.
 func EncodeUTCTime(unixSeconds int64) []byte {
 	days := unixSeconds / 86400
 	secOfDay := unixSeconds % 86400
@@ -158,26 +140,20 @@ func EncodeUTCTime(unixSeconds int64) []byte {
 	return EncodeTLV(TagUTCTime, out)
 }
 
-// EncodeCtx and EncodeCtxPrimitive wrap body in an explicit
-// (constructed) or implicit (primitive) context-specific tag [n],
-// via der.go's own Ctx/CtxPrimitive so the tag bit pattern is derived
-// in exactly one place.
+// EncodeCtx and EncodeCtxPrimitive wrap body in a context-specific tag,
+// constructed or primitive.
 func EncodeCtx(n byte, body []byte) []byte          { return EncodeTLV(Ctx(n), body) }
 func EncodeCtxPrimitive(n byte, body []byte) []byte { return EncodeTLV(CtxPrimitive(n), body) }
 
-// BuildSelfSignedEd25519 assembles and self-signs a minimal X.509v3
-// certificate for host, using the Ed25519 keypair (pub, seed). serial
-// is the certificate's serial number as a big-endian magnitude.
-// notBefore/notAfter are Unix seconds. The result round-trips through
-// this package's own Parse unchanged.
+// BuildSelfSignedEd25519 builds a self-signed X.509v3 CA certificate
+// for host. serial is a big-endian magnitude, and the dates are Unix
+// seconds.
 func BuildSelfSignedEd25519(host string, pub [32]byte, seed [32]byte, serial []byte, notBefore, notAfter int64) ([]byte, error) {
 	version := EncodeCtx(0, EncodeInteger([]byte{2})) // v3
 
 	sigAlgID := EncodeSequence(EncodeOID(oidEd25519)) // no parameters, per RFC 8410
 
-	// Issuer and Subject are identical bytes: this is self-signed, and
-	// chain building elsewhere in this repo compares these two fields
-	// byte for byte.
+	// Issuer and Subject are the same bytes, as it is self-signed.
 	name := EncodeSequence(EncodeSet(EncodeSequence(
 		EncodeOID(oidCN),
 		EncodeTLV(TagUTF8String, []byte(host)),
@@ -197,11 +173,7 @@ func BuildSelfSignedEd25519(host string, pub [32]byte, seed [32]byte, serial []b
 		EncodeTLV(TagOctetString, basicConstraintsValue),
 	)
 
-	// digitalSignature (bit 0) and keyCertSign (bit 5): byte 0 =
-	// 0x80>>0 | 0x80>>5 = 0x80 | 0x04 = 0x84, with 2 significant bits
-	// unused after bit 5 (parseExtensions' decoder doesn't actually
-	// check the unused-bits count, but a correct count is still worth
-	// having for any other DER reader).
+	// digitalSignature (bit 0) and keyCertSign (bit 5), with 2 unused bits.
 	keyUsageValue := EncodeBitString([]byte{0x84}, 2)
 	keyUsageExt := EncodeSequence(
 		EncodeOID(oidKeyUsage),
@@ -240,18 +212,9 @@ func BuildSelfSignedEd25519(host string, pub [32]byte, seed [32]byte, serial []b
 	return cert, nil
 }
 
-// BuildSignedEd25519 assembles and signs a minimal X.509v3 END-ENTITY
-// certificate for cn's Ed25519 public key (pub), issued by issuerSubject
-// (the issuing CA's own encoded Subject, as that CA's own parsed
-// *CertificateT has it -- not reconstructed, so Issuer/Subject compare
-// byte for byte, as IssuedBy requires) and signed with issuerSeed, that
-// CA's private key.
-//
-// Unlike BuildSelfSignedEd25519, issuer and subject differ, and the
-// result is not itself a CA: basicConstraints cA is false, and
-// keyUsage is digitalSignature only (no keyCertSign) -- a leaf meant
-// to be verified against a separately trusted root, not used as its
-// own trust anchor.
+// BuildSignedEd25519 builds an X.509v3 end-entity certificate for cn.
+// issuerSubject is the issuing CA's encoded Subject, and issuerSeed its
+// private key.
 func BuildSignedEd25519(cn string, pub [32]byte, issuerSubject []byte, issuerSeed [32]byte, serial []byte, notBefore, notAfter int64) ([]byte, error) {
 	version := EncodeCtx(0, EncodeInteger([]byte{2})) // v3
 
@@ -276,10 +239,7 @@ func BuildSignedEd25519(cn string, pub [32]byte, issuerSubject []byte, issuerSee
 		EncodeTLV(TagOctetString, basicConstraintsValue),
 	)
 
-	// digitalSignature only (bit 0, mask 0x80 of byte 0 -- see
-	// parse.go's own comment on keyUsage's bit order): this
-	// certificate authenticates a TLS handshake, not other
-	// certificates.
+	// digitalSignature (bit 0) only.
 	keyUsageValue := EncodeBitString([]byte{0x80}, 7)
 	keyUsageExt := EncodeSequence(
 		EncodeOID(oidKeyUsage),

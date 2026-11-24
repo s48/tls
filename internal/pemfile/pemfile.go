@@ -1,10 +1,5 @@
-// Package pemfile reads and writes the small set of file formats
-// cmd/gencerts, cmd/tlsclient, and cmd/tlsserver use to pass
-// certificates and private keys between processes: a certificate as
-// a PEM CERTIFICATE block (so e.g. `openssl x509 -text` can read one
-// directly), and an Ed25519 private key as its raw 32-byte seed with
-// no wrapping at all -- there is no standard container this project
-// wants to implement a PKCS8 encoder for, and 32 bytes needs none.
+// Package pemfile reads and writes certificates, as PEM CERTIFICATE
+// blocks, and Ed25519 private keys, as raw 32-byte seeds.
 package pemfile
 
 import (

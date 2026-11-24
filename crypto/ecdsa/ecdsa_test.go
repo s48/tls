@@ -81,10 +81,7 @@ func uncompressedPoint(curve elliptic.Curve, x, y *big.Int) []byte {
 	return elliptic.Marshal(curve, x, y)
 }
 
-// BenchmarkVerifyP256 measures this package's own Verify end to end
-// for P-256 (pointDouble/pointAdd's Montgomery-form chain, plus the
-// field-to-scalar reduction at the end -- see Verify's own comments)
-// against a real stdlib-generated signature.
+// BenchmarkVerifyP256 measures a whole Verify.
 func BenchmarkVerifyP256(b *testing.B) {
 	ec := elliptic.P256()
 	priv, err := ecdsa.GenerateKey(ec, rand.Reader)
@@ -167,9 +164,8 @@ func TestCrossCheckAgainstStdlib(t *testing.T) {
 	}
 }
 
-// Agreement test the other direction: have THIS package's Verify accept a
-// DER-decoded, stdlib-signed signature, to make sure byte-level r/s handling
-// (leading zeros, short values) matches a real-world DER signature shape.
+// Verify a DER-decoded signature from stdlib, as a check on the
+// handling of leading zeros and short values.
 func TestDERStyleSignature(t *testing.T) {
 	ec := elliptic.P256()
 	priv, _ := ecdsa.GenerateKey(ec, rand.Reader)
@@ -194,26 +190,11 @@ func TestDERStyleSignature(t *testing.T) {
 	}
 }
 
-// TestFieldCoordinateReducedModOrder is a targeted regression test
-// for Verify's field-to-scalar reduction: sum.x (computed mod the
-// field prime P) is reduced again mod the order N before comparing
-// against r, since x is a field element and r a scalar. That
-// conditional subtract only fires when sum.x happens to land in
-// [N, P) -- a band real signatures essentially never land in by
-// chance (the P-N gap is ~2^127 out of ~2^256 for P-256, ~2^190 out
-// of ~2^384 for P-384), so neither TestNamedVectors nor
-// TestManyVectors exercises it, and a stray Montgomery-form value
-// reaching this comparison (order is NOT preserved by Montgomery
-// form, unlike every other comparison in Verify) would pass both of
-// those and fail only here.
-//
-// Constructs a point with x deliberately in that band via
-// math/big's ModSqrt -- choosing x first and solving the curve
-// equation for a matching y needs no private key or discrete log --
-// then drives it through the real pointAdd (added to the point at
-// infinity, which just passes it through) to confirm the Montgomery
-// round-trip back to ordinary form happens before the mod-N
-// reduction, exactly as Verify itself does.
+// TestFieldCoordinateReducedModOrder checks Verify's reduction of x mod
+// n, which only matters when x is in [n, p), and almost never is in a
+// real signature. It constructs such a point with math/big and passes
+// it through pointAdd, by adding infinity, to check that x is out of
+// Montgomery form before it is compared.
 func TestFieldCoordinateReducedModOrder(t *testing.T) {
 	for _, cv := range []*curveParamsT{curveP256, curveP384} {
 		pBytes, err := cv.p.Bytes(cv.bytes)
@@ -263,10 +244,7 @@ func TestFieldCoordinateReducedModOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Adding the point at infinity just passes p1 through --
-		// enough to exercise the same Montgomery round-trip Verify's
-		// real sum goes through, without needing a discrete log to
-		// construct a "real" sum.
+		// Adding infinity just passes p1 through.
 		p1 := affinePointT{x: cv.pCtx.ToMont(xInt), y: cv.pCtx.ToMont(yInt)}
 		sumMont := pointAdd(p1, affinePointT{inf: true}, cv.p, cv.aMont, &cv.pCtx)
 		if sumMont.inf {
@@ -278,7 +256,7 @@ func TestFieldCoordinateReducedModOrder(t *testing.T) {
 			t.Fatalf("%d-byte curve: FromMont(sum.x) = %v, want the constructed x", cv.bytes, gotX)
 		}
 
-		// Exactly Verify's own reduction logic.
+		// As in Verify.
 		reduced := gotX
 		if 0 <= reduced.Cmp(cv.n) {
 			reduced = bignum.Sub(reduced, cv.n)

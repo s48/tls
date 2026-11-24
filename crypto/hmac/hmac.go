@@ -1,11 +1,4 @@
-// Package hmac implements RFC 2104 HMAC-SHA256, ported from the
-// Zeitlos project's tls_hmac (tls_crypto.c). This project only ever
-// uses HMAC with SHA-256 — TLS_CHACHA20_POLY1305_SHA256 is the only
-// cipher suite in scope — so this is specialized directly to that one
-// hash rather than generic over a pluggable hash construction. The
-// HMAC construction itself (hash an over-long key down, zero-pad a
-// short key, XOR with 0x36/0x5c, inner-hash-then-outer-hash) is
-// unchanged from the C.
+// Package hmac implements HMAC-SHA256 (RFC 2104). Ported from zeitlos.
 package hmac
 
 import "tls13/crypto/sha256"

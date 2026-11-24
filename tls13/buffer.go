@@ -1,30 +1,17 @@
 package tls13
 
-// The largest record body; the largest handshake message either side
-// ever BUILDS (ClientHello, ServerHello, EncryptedExtensions,
-// CertificateRequest, and our own small self-signed Certificate/
-// CertificateVerify/Finished); and the largest incoming handshake
-// message either side REASSEMBLES, which is what hsBodyArr is sized
-// to -- a peer's real certificate chain routinely dwarfs every other
-// message here. Ported from tls.h's TLS_MAX_RECORD / TLS_MAX_HS_MSG /
-// TLS_MAX_CERT.
+// The largest record body, the largest handshake message either side
+// builds, and the largest incoming handshake message. The last is sized
+// for a peer's certificate chain.
 const (
 	maxRecord = 16384 + 256
 	maxHSMsg  = 2048
 	maxCert   = 12288
 )
 
-// writeBufferT is a bounds-checked byte accumulator over a caller-supplied,
-// fixed-size backing array -- ported from tls.c's wbuf_t, and doing
-// double duty as that C type and as tls.c's incoming-message
-// reassembly buffer, which were two separate Go types here until they
-// were merged. A write past the end sets `over` rather than panicking
-// or growing, mirroring the C's behavior of silently refusing the
-// write and letting the caller check `over` once at the end. Reset
-// lets one buffer be reused across many messages -- needed for
-// handshake-message reassembly (ConnT.hsBody), where the same buffer
-// is reset and rewritten once per incoming message; every other use
-// builds exactly one message per fresh instance.
+// writeBufferT accumulates bytes in a fixed-size backing array. A write
+// that does not fit is dropped and sets `over`, to be checked once at
+// the end.
 type writeBufferT struct {
 	data []byte
 	n    int
@@ -67,13 +54,11 @@ func (b *writeBufferT) Bytes() []byte { return b.data[:b.n] }
 func (b *writeBufferT) Len() int      { return b.n }
 func (b *writeBufferT) Cap() int      { return len(b.data) }
 
-// readBufferT is a bounds-checked byte reader -- ported from tls.c's
-// rbuf_t. A read past the end sets `over`, discards whatever was left,
-// and returns a zero value rather than panicking. The discarding is
-// what makes `for 0 < r.len()` a safe loop: every read either advances
-// or empties the buffer, so the loop always ends. `over` still has to
+// readBufferT is a bounds-checked byte reader. A read past the end sets
+// `over`, discards whatever was left, and returns a zero value. The
+// discarding makes `for 0 < r.len()` a safe loop. `over` still has to
 // be checked afterwards, and separately for each buffer returned by
-// sub, whose overflows do not propagate to its parent.
+// sub, as it does not propagate to the parent.
 type readBufferT struct {
 	buf  []byte
 	at   int

@@ -16,10 +16,7 @@ func hb(s string) []byte {
 	return b
 }
 
-// RFC 5869 Appendix A.1-A.3 (SHA-256) test vectors. The hex strings
-// below were computed independently with Python's hmac/hashlib
-// (not hand-transcribed from the RFC text) and cross-checked against
-// the well-known published values before being pasted in here.
+// RFC 5869 Appendix A.1-A.3, computed with Python's hmac and hashlib.
 func TestRFC5869Vectors(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -79,10 +76,7 @@ func TestRFC5869Vectors(t *testing.T) {
 	}
 }
 
-// Independent re-implementation of the Extract/Expand algorithm using
-// crypto/hmac + crypto/sha256 directly, run against random inputs, to
-// cross-check the production code from a second angle beyond the
-// three fixed RFC vectors above.
+// A second implementation, using crypto/hmac and crypto/sha256.
 func stdlibExtract(salt, ikm []byte) [32]byte {
 	if len(salt) == 0 {
 		salt = make([]byte, 32)

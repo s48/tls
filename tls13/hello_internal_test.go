@@ -5,9 +5,8 @@ import (
 	"time"
 )
 
-// runHello runs handle on its own goroutine, so that a parser that
-// never terminates fails the test rather than hanging it, and checks
-// the resulting error.
+// runHello runs handle and checks the resulting error. It uses a
+// goroutine in case the parser never terminates.
 func runHello(t *testing.T, core *ConnT, handle func([]byte), msg []byte, want string) {
 	t.Helper()
 	done := make(chan struct{})
@@ -36,8 +35,7 @@ func withExts(prefix []byte, exts ...byte) []byte {
 	return append(out, exts...)
 }
 
-// Length fields inside a ClientHello that disagree with the data
-// around them. The overrunning lists used to loop forever.
+// ClientHello length fields that disagree with the data around them.
 func TestClientHelloBadLengths(t *testing.T) {
 	head := make([]byte, 2+32+1) // version, random, empty session id
 	prefix := append(append([]byte{}, head...), 0, 2, 0x13, 0x03, 1, 0)
@@ -67,8 +65,7 @@ func TestClientHelloBadLengths(t *testing.T) {
 		{"versions trailing byte", withExts(prefix, 0, 43, 0, 4, 2, 3, 4, 0), badVersions},
 		{"key share list overrun", withExts(prefix, 0, 51, 0, 6, 255, 255, 0, 0x1d, 0, 0), badShare},
 		{"key share entry overrun", withExts(prefix, 0, 51, 0, 6, 0, 4, 0, 0x1d, 0, 32), badShare},
-		// A valid, unknown extension is skipped; parsing gets as far
-		// as noticing that supported_versions is absent.
+		// Unknown extensions are skipped, so these get further.
 		{"unknown extension", withExts(prefix, 0xaa, 0xaa, 0, 1, 7),
 			"tls13: client did not offer TLS 1.3"},
 		{"unknown extension then versions",
