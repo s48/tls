@@ -7,6 +7,7 @@ package tls13
 import (
 	"crypto/rand"
 	"errors"
+	"fmt"
 
 	"tls13/crypto/curve25519"
 	"tls13/crypto/ed25519"
@@ -20,40 +21,22 @@ import (
 // (handshake.go), but for the much smaller set of message types a
 // server ever receives.
 func (core *ConnT) processServerHandshakeMsg(body []byte) {
-	switch core.hsType {
+	switch {
 
-	case hsClientHello:
-		if core.state != stateWaitCH {
-			core.fail("tls13: unexpected ClientHello")
-			return
-		}
+	case core.hsType == hsClientHello && core.state == stateWaitCH:
 		core.handleClientHello(body)
 
-	case hsFinished:
-		if core.state != stateWaitFinished {
-			core.fail("tls13: unexpected Finished")
-			return
-		}
-		core.handleClientFinished(body)
-
-	case hsCertificate:
-		if core.state != stateWaitFinished {
-			core.fail("tls13: unexpected client certificate message")
-			return
-		}
+	case core.hsType == hsCertificate && core.state == stateWaitCert:
 		core.handleClientCertificate(body)
 
-	case hsCertificateVerify:
-		if core.state != stateWaitFinished {
-			core.fail("tls13: unexpected client certificate message")
-			return
-		}
+	case core.hsType == hsCertificateVerify && core.state == stateWaitCertVerify:
 		core.handleCertificateVerify(body, certVerifyContextClient)
 
+	case core.hsType == hsFinished && core.state == stateWaitFinished:
+		core.handleClientFinished(body)
+
 	default:
-		// Unknown handshake types are hashed and skipped rather than
-		// treated as fatal: the transcript stays correct, which is
-		// what matters.
+		core.fail(fmt.Sprintf("tls13: unexpected handshake message %d", core.hsType))
 	}
 }
 
@@ -78,21 +61,27 @@ func (core *ConnT) handleClientHello(body []byte) {
 	sidLen := int(r.u8())
 	sessionID := r.bytes(sidLen)
 
-	csLen := int(r.u16())
-	csEnd := r.at + csLen
+	suites := r.sub(int(r.u16()))
 	suiteOK := false
-	for r.at+2 <= csEnd {
-		if r.u16() == suiteChaCha20 {
+	for 0 < suites.len() {
+		if suites.u16() == suiteChaCha20 {
 			suiteOK = true
 		}
 	}
-	r.at = csEnd
 
-	compLen := int(r.u8())
-	r.bytes(compLen)
+	compression := r.bytes(int(r.u8()))
 
-	if r.over {
-		core.fail("tls13: truncated ClientHello")
+	if r.over || !suites.complete() {
+		core.fail("tls13: malformed ClientHello")
+		return
+	}
+	if 32 < sidLen {
+		core.fail("tls13: ClientHello session id too long")
+		return
+	}
+	if len(compression) != 1 || compression[0] != 0 {
+		// RFC 8446 section 4.1.2: exactly one method, null.
+		core.fail("tls13: bad ClientHello compression methods")
 		return
 	}
 	if !suiteOK {
@@ -100,58 +89,71 @@ func (core *ConnT) handleClientHello(body []byte) {
 		return
 	}
 
-	extTotal := int(r.u16())
-	end := r.at + extTotal
-	if len(body) < end {
+	exts := r.sub(int(r.u16()))
+	if !r.complete() {
 		core.fail("tls13: bad ClientHello extensions")
 		return
 	}
 
 	var peerKey []byte
 	gotVersion := false
+	gotSigAlgs := false
+	sigAlgOK := false
+	seen := map[uint16]bool{}
 
-	for r.at+4 <= end {
-		extType := r.u16()
-		extLen := int(r.u16())
-		next := r.at + extLen
-		if end < next {
-			core.fail("tls13: bad extension length")
+	for 0 < exts.len() {
+		extType, ext, ok := readExtension(exts, seen)
+		if !ok {
+			core.fail("tls13: bad ClientHello extensions")
 			return
 		}
 
 		switch extType {
 		case extSupportedVersions:
-			n := int(r.u8())
-			vEnd := r.at + n
-			for r.at+2 <= vEnd {
-				if r.u16() == 0x0304 {
+			versions := ext.sub(int(ext.u8()))
+			for 0 < versions.len() {
+				if versions.u16() == 0x0304 {
 					gotVersion = true
 				}
 			}
-			r.at = vEnd
+			if !versions.complete() || !ext.complete() {
+				core.fail("tls13: bad supported_versions extension")
+				return
+			}
+
+		case extSignatureAlgorithms:
+			gotSigAlgs = true
+			algs := ext.sub(int(ext.u16()))
+			for 0 < algs.len() {
+				if algs.u16() == sigEd25519 {
+					sigAlgOK = true
+				}
+			}
+			if !algs.complete() || !ext.complete() {
+				core.fail("tls13: bad signature_algorithms extension")
+				return
+			}
 
 		case extKeyShare:
-			listLen := int(r.u16())
-			listEnd := r.at + listLen
-			for r.at+4 <= listEnd {
-				group := r.u16()
-				klen := int(r.u16())
-				kEnd := r.at + klen
-				if group == groupX25519 && klen == 32 {
-					peerKey = r.bytes(32)
+			shares := ext.sub(int(ext.u16()))
+			for 0 < shares.len() {
+				group := shares.u16()
+				key := shares.bytes(int(shares.u16()))
+				if group == groupX25519 && len(key) == 32 {
+					peerKey = key
 				}
-				r.at = kEnd
 			}
-			r.at = listEnd
+			if !shares.complete() || !ext.complete() {
+				core.fail("tls13: bad key_share extension")
+				return
+			}
+
+		default:
+			// RFC 8446 section 4.1.2: a server MUST ignore
+			// extensions it does not recognize.
 		}
-
-		r.at = next
 	}
 
-	if r.over {
-		core.fail("tls13: truncated ClientHello extensions")
-		return
-	}
 	// A client that omits supported_versions is doing TLS 1.2, which
 	// this server does not speak.
 	if !gotVersion {
@@ -160,6 +162,18 @@ func (core *ConnT) handleClientHello(body []byte) {
 	}
 	if peerKey == nil {
 		core.fail("tls13: client sent no x25519 key share")
+		return
+	}
+
+	// Required of any client that wants the server to authenticate
+	// with a certificate (RFC 8446 section 9.2), which is the only
+	// way this server does it -- and always with Ed25519.
+	if !gotSigAlgs {
+		core.fail("tls13: client sent no signature_algorithms")
+		return
+	}
+	if !sigAlgOK {
+		core.fail("tls13: client does not accept ed25519 signatures")
 		return
 	}
 
@@ -278,7 +292,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 	// Finished yet, so rx stays on handshake keys until it does.
 	TrafficKeys(core.serverAPSecret, &core.tx)
 
-	core.state = stateWaitFinished
+	core.state = stateWaitCert
 }
 
 // handleClientFinished is the proof that the client holds the
@@ -337,7 +351,9 @@ func (core *ConnT) handleClientCertificate(body []byte) {
 
 	if len(chain) == 0 {
 		// A compliant decline (see this function's header comment) --
-		// not a parse error. core.havePeerLeaf stays false.
+		// not a parse error. core.havePeerLeaf stays false, and there
+		// is no CertificateVerify to come.
+		core.state = stateWaitFinished
 		return
 	}
 
@@ -368,6 +384,8 @@ func (core *ConnT) handleClientCertificate(body []byte) {
 	// signs. Snapshot it now: by the time that message has been
 	// reassembled it is itself in the running hash.
 	core.thPeerCerts = core.transcript.Sum()
+
+	core.state = stateWaitCertVerify
 }
 
 // serverHelloSuffix is every byte of the ServerHello body after

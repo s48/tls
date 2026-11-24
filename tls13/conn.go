@@ -108,15 +108,25 @@ func (s TlsStatusT) String() string {
 
 type connStateT uint8
 
+// Each state before stateEstablished accepts exactly one handshake
+// message type (see processHandshakeMsg); anything else, including a
+// type this implementation does not know, fails the connection. Both
+// flights have a fixed order, and the order is part of what the
+// handshake authenticates: a second Certificate accepted after
+// CertificateVerify, say, would replace a proven chain with an
+// unproven one.
 const (
-	stateInit          connStateT = iota // client only: before Start
-	stateWaitCH                          // server only: NewServer's initial state
-	stateWaitSH                          // client only: ClientHello sent, waiting on ServerHello
-	stateWaitEncrypted                   // client only: waiting on EE, Certificate, CertificateVerify
-	stateWaitFinished                    // server only: waiting on client's Certificate, CertificateVerify, Finished
-	stateEstablished                     // shared
-	stateClosed                          // shared
-	stateError                           // shared
+	stateInit            connStateT = iota // client only: before Start
+	stateWaitCH                            // server only: NewServer's initial state
+	stateWaitSH                            // client only: ClientHello sent, waiting on ServerHello
+	stateWaitEE                            // client only: waiting on EncryptedExtensions
+	stateWaitCertRequest                   // client only: waiting on CertificateRequest
+	stateWaitCert                          // shared: waiting on the peer's Certificate
+	stateWaitCertVerify                    // shared: waiting on the peer's CertificateVerify
+	stateWaitFinished                      // shared: waiting on the peer's Finished
+	stateEstablished                       // shared
+	stateClosed                            // shared
+	stateError                             // shared
 )
 
 // ConnT is one TLS 1.3 connection, playing either role depending on
@@ -230,12 +240,6 @@ type ConnT struct {
 
 	// -- key exchange -- client only
 	clientRandom, sessionID [32]byte
-
-	// certRequested tracks whether the server's CertificateRequest
-	// arrived -- handleServerFinished fails if it never did, mTLS
-	// being mandatory. Client only: a server always sends one
-	// unconditionally, nothing to track.
-	certRequested bool
 
 	// peerChainErr holds the result of verifying the server's chain
 	// -- computed eagerly in handleCertificate, but not acted on
@@ -594,7 +598,12 @@ func (core *ConnT) processIncomingMessage(data []byte) []byte {
 // tls.c's process_record.
 func (core *ConnT) processRecord(recType byte, body []byte) {
 
-	if core.rxEncrypted && recType == recApplicationData {
+	if core.rxEncrypted && recType != recApplicationData {
+		core.processPlaintextRecord(recType, body)
+		return
+	}
+
+	if core.rxEncrypted {
 		core.nRecords++
 
 		innerType, plain, ok := openRecord(&core.rx, body)
@@ -657,6 +666,28 @@ func (core *ConnT) processRecord(recType byte, body []byte) {
 	}
 }
 
+// processPlaintextRecord handles a record that arrived unprotected
+// after the peer's records should have been encrypted. Anyone on the
+// path can forge one, so nothing in it can be acted on.
+func (core *ConnT) processPlaintextRecord(recType byte, body []byte) {
+	// Middlebox compatibility noise (RFC 8446 section 5): dropped, but
+	// only in its one legal form and only before the peer's Finished.
+	if recType == recChangeCipherSpec && !core.Established() &&
+		len(body) == 1 && body[0] == 1 {
+		return
+	}
+
+	// A peer that failed before it had keys can only say so in
+	// plaintext. This is fatal either way, close_notify included; the
+	// alert only makes for a better error message.
+	if recType == recAlert && !core.Established() && core.rx.seq == 0 && 2 <= len(body) {
+		core.fail(fmt.Sprintf("tls13: peer sent plaintext alert %d", body[1]))
+		return
+	}
+
+	core.fail("tls13: unexpected plaintext record")
+}
+
 // feedHandshake reassembles handshake bytes, which may span records
 // and may be several messages in one record. Written as a streaming
 // state machine rather than "reassemble a message then parse it"
@@ -705,7 +736,7 @@ func (core *ConnT) feedHandshake(p []byte) {
 			core.lastHSType = core.hsType
 
 			if core.hsNeed == 0 {
-				core.processHandshakeMsg(nil)
+				core.processHandshakeMsg(nil, len(p))
 				core.hsInBody = false
 			}
 
@@ -724,18 +755,33 @@ func (core *ConnT) feedHandshake(p []byte) {
 		p = p[take:]
 
 		if core.hsAccum == core.hsNeed {
-			core.processHandshakeMsg(core.hsBody.Bytes())
+			core.processHandshakeMsg(core.hsBody.Bytes(), len(p))
 			core.hsInBody = false
 			core.hsAccum = 0
 		}
 	}
 }
 
+// processHandshakeMsg dispatches one reassembled message. trailing is
+// how many more bytes of handshake data its record held.
+//
 // The key update handler is the same for server and client so we
 // handle it here. Our rx direction always ratchets the peer's AP
 // secret (serverAPSecret for a client, clientAPSecret for a server);
 // our tx direction always ratchets our own.
-func (core *ConnT) processHandshakeMsg(body []byte) {
+func (core *ConnT) processHandshakeMsg(body []byte, trailing int) {
+	// The receive keys change after each of these, so whatever follows
+	// has to be in a new record, under the new keys (RFC 8446 section
+	// 5.1). Otherwise, plaintext packed in behind a ServerHello would
+	// be treated as though it had been encrypted.
+	switch core.hsType {
+	case hsClientHello, hsServerHello, hsFinished, hsKeyUpdate:
+		if trailing != 0 {
+			core.fail("tls13: handshake data spans a key change")
+			return
+		}
+	}
+
 	if core.hsType == hsKeyUpdate {
 		// Handled rather than ignored. A server that sends one has
 		// already switched its own keys, so ignoring it means

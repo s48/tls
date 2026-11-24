@@ -68,8 +68,12 @@ func (b *writeBufferT) Len() int      { return b.n }
 func (b *writeBufferT) Cap() int      { return len(b.data) }
 
 // readBufferT is a bounds-checked byte reader -- ported from tls.c's
-// rbuf_t. A read past the end sets `over` and returns a zero value
-// rather than panicking.
+// rbuf_t. A read past the end sets `over`, discards whatever was left,
+// and returns a zero value rather than panicking. The discarding is
+// what makes `for 0 < r.len()` a safe loop: every read either advances
+// or empties the buffer, so the loop always ends. `over` still has to
+// be checked afterwards, and separately for each buffer returned by
+// sub, whose overflows do not propagate to its parent.
 type readBufferT struct {
 	buf  []byte
 	at   int
@@ -80,9 +84,20 @@ func newReadBuffer(b []byte) *readBufferT {
 	return &readBufferT{buf: b}
 }
 
+func (r *readBufferT) overflow() {
+	r.over = true
+	r.at = len(r.buf)
+}
+
+// len is the number of bytes not yet read.
+func (r *readBufferT) len() int { return len(r.buf) - r.at }
+
+// complete reports whether everything was read with no overflow.
+func (r *readBufferT) complete() bool { return !r.over && r.len() == 0 }
+
 func (r *readBufferT) u8() byte {
 	if len(r.buf) < r.at+1 {
-		r.over = true
+		r.overflow()
 		return 0
 	}
 	v := r.buf[r.at]
@@ -97,10 +112,16 @@ func (r *readBufferT) u16() uint16 {
 
 func (r *readBufferT) bytes(n int) []byte {
 	if n < 0 || len(r.buf) < r.at+n {
-		r.over = true
+		r.overflow()
 		return nil
 	}
 	p := r.buf[r.at : r.at+n]
 	r.at += n
 	return p
+}
+
+// sub consumes the next n bytes and returns a reader confined to them.
+// If fewer than n remain, r overflows and the result is empty.
+func (r *readBufferT) sub(n int) *readBufferT {
+	return newReadBuffer(r.bytes(n))
 }

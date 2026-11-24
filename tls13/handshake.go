@@ -3,6 +3,7 @@ package tls13
 import (
 	"bytes"
 	"errors"
+	"fmt"
 
 	"tls13/crypto/curve25519"
 	"tls13/crypto/ecdsa"
@@ -22,6 +23,7 @@ const (
 
 	groupX25519   = 0x001d
 	suiteChaCha20 = 0x1303
+	sigEd25519    = 0x0807
 )
 
 // The fixed random value a server puts in ServerHello.random to mean
@@ -41,58 +43,46 @@ var hrrRandom = [32]byte{
 // fails the connection outright, rather than calling this, for one
 // too large to reassemble. Ported from process_handshake_msg.
 func (core *ConnT) processClientHandshakeMsg(body []byte) {
-	switch core.hsType {
+	switch {
 
-	case hsServerHello:
-		if core.state != stateWaitSH {
-			core.fail("tls13: unexpected ServerHello")
-			return
-		}
+	case core.hsType == hsServerHello && core.state == stateWaitSH:
 		core.handleServerHello(body)
 
-	case hsEncryptedExtensions:
-		// Nothing here is acted on: a server that selected ALPN would
-		// say so here, but this client never offers ALPN, so there is
-		// no content negotiation to react to.
+	case core.hsType == hsEncryptedExtensions && core.state == stateWaitEE:
+		core.handleEncryptedExtensions(body)
 
-	case hsCertificate:
-		core.handleCertificate(body)
-
-	case hsCertificateVerify:
-		core.handleCertificateVerify(body,certVerifyContextServer)
-
-	case hsCertificateRequest:
+	case core.hsType == hsCertificateRequest && core.state == stateWaitCertRequest:
 		// Answered with our own Certificate (mTLS is mandatory) but
 		// NOT here. RFC 8446 puts the client's Certificate after the
 		// server's Finished, in the client's flight, encrypted under
 		// the client handshake key, and in the transcript after
 		// everything the server sent; see handleServerFinished.
-		if core.state == stateEstablished {
-			core.fail("tls13: unexpected post-handshake CertificateRequest")
-			return
-		}
 		if len(body) < 1 || body[0] != 0 {
 			core.fail("tls13: bad CertificateRequest")
 			return
 		}
-		core.certRequested = true
+		core.state = stateWaitCert
 
-	case hsFinished:
-		if core.state != stateWaitEncrypted {
-			core.fail("tls13: unexpected Finished")
-			return
-		}
+	case core.hsType == hsCertificate && core.state == stateWaitCertRequest:
+		// Legal in TLS, but not here: named explicitly because it is
+		// what connecting to a server without mTLS looks like.
+		core.fail("tls13: server did not request a client certificate (mTLS is mandatory)")
+
+	case core.hsType == hsCertificate && core.state == stateWaitCert:
+		core.handleCertificate(body)
+
+	case core.hsType == hsCertificateVerify && core.state == stateWaitCertVerify:
+		core.handleCertificateVerify(body, certVerifyContextServer)
+
+	case core.hsType == hsFinished && core.state == stateWaitFinished:
 		core.handleServerFinished(body)
 
-	case hsNewSessionTicket:
-		// Arrives after the handshake and is ignored: there is no
-		// resumption here, so a ticket is something to store and
-		// never use.
+	case core.hsType == hsNewSessionTicket && core.state == stateEstablished:
+		// Ignored: there is no resumption here, so a ticket is
+		// something to store and never use.
 
 	default:
-		// Unknown handshake types are hashed and skipped rather
-		// than treated as fatal: the transcript stays correct,
-		// which is what matters.
+		core.fail(fmt.Sprintf("tls13: unexpected handshake message %d", core.hsType))
 	}
 }
 
@@ -125,6 +115,19 @@ func constantTimeEqual(a, b []byte) bool {
 	return v == 0
 }
 
+// readExtension reads the next extension out of an extensions block.
+// ok is false if it is truncated or repeats a type already in seen,
+// which RFC 8446 section 4.2 forbids.
+func readExtension(exts *readBufferT, seen map[uint16]bool) (extType uint16, ext *readBufferT, ok bool) {
+	extType = exts.u16()
+	ext = exts.sub(int(exts.u16()))
+	if exts.over || seen[extType] {
+		return 0, nil, false
+	}
+	seen[extType] = true
+	return extType, ext, true
+}
+
 // handleServerHello ported from tls.c's handle_server_hello.
 func (core *ConnT) handleServerHello(msg []byte) {
 	r := newReadBuffer(msg)
@@ -144,58 +147,81 @@ func (core *ConnT) handleServerHello(msg []byte) {
 	}
 
 	sidLen := int(r.u8())
-	r.bytes(sidLen) // echoed session id, not checked
+	sessionID := r.bytes(sidLen)
 
 	suite := r.u16()
-	r.u8() // legacy_compression_method
+	compression := r.u8()
 
 	if r.over {
 		core.fail("tls13: truncated ServerHello")
 		return
 	}
 
+	// RFC 8446 section 4.1.3: the session id must be ours, echoed, and
+	// the compression method null.
+	if !bytes.Equal(sessionID, core.sessionID[:]) {
+		core.fail("tls13: server did not echo our session id")
+		return
+	}
+	if compression != 0 {
+		core.fail("tls13: bad ServerHello compression method")
+		return
+	}
 	if suite != suiteChaCha20 {
 		core.fail("tls13: server chose a cipher suite we did not offer")
 		return
 	}
 
-	extTotal := int(r.u16())
-	end := r.at + extTotal
-	if len(msg) < end {
+	exts := r.sub(int(r.u16()))
+	if !r.complete() {
 		core.fail("tls13: bad ServerHello extensions")
 		return
 	}
 
 	var peer []byte
 	gotVersion := false
+	seen := map[uint16]bool{}
 
-	for r.at+4 <= end {
-		extType := r.u16()
-		extLen := int(r.u16())
-		next := r.at + extLen
-		if end < next {
-			core.fail("tls13: bad extension length")
+	for 0 < exts.len() {
+		extType, ext, ok := readExtension(exts, seen)
+		if !ok {
+			core.fail("tls13: bad ServerHello extensions")
 			return
 		}
 
 		switch extType {
 		case extSupportedVersions:
-			if r.u16() != 0x0304 {
+			version := ext.u16()
+			if !ext.complete() {
+				core.fail("tls13: bad supported_versions extension")
+				return
+			}
+			if version != 0x0304 {
 				core.fail("tls13: server did not select TLS 1.3")
 				return
 			}
 			gotVersion = true
+
 		case extKeyShare:
-			group := r.u16()
-			klen := int(r.u16())
-			if group != groupX25519 || klen != 32 {
+			group := ext.u16()
+			key := ext.bytes(int(ext.u16()))
+			if !ext.complete() {
+				core.fail("tls13: bad key_share extension")
+				return
+			}
+			if group != groupX25519 || len(key) != 32 {
 				core.fail("tls13: server key share is not x25519")
 				return
 			}
-			peer = r.bytes(32)
-		}
+			peer = key
 
-		r.at = next
+		default:
+			// RFC 8446 section 4.2: a response to something we did
+			// not ask for. (What we did ask for, other than the two
+			// above, is not answered in a ServerHello.)
+			core.fail("tls13: unexpected ServerHello extension")
+			return
+		}
 	}
 
 	// A server that omits supported_versions is doing TLS 1.2. That
@@ -233,7 +259,36 @@ func (core *ConnT) handleServerHello(msg []byte) {
 	TrafficKeys(core.serverHSSecret, &core.rx)
 	core.rxEncrypted = true
 
-	core.state = stateWaitEncrypted
+	core.state = stateWaitEE
+}
+
+// handleEncryptedExtensions checks the server's EncryptedExtensions.
+// Nothing in it is acted on, but a server may only answer what our
+// ClientHello asked (RFC 8446 section 4.2), and of that only
+// supported_groups -- the server's preferences, for use on a later
+// connection -- is allowed in this message.
+func (core *ConnT) handleEncryptedExtensions(body []byte) {
+	r := newReadBuffer(body)
+	exts := r.sub(int(r.u16()))
+	if !r.complete() {
+		core.fail("tls13: bad EncryptedExtensions")
+		return
+	}
+
+	seen := map[uint16]bool{}
+	for 0 < exts.len() {
+		extType, _, ok := readExtension(exts, seen)
+		if !ok {
+			core.fail("tls13: bad EncryptedExtensions")
+			return
+		}
+		if extType != extSupportedGroups {
+			core.fail("tls13: unexpected extension in EncryptedExtensions")
+			return
+		}
+	}
+
+	core.state = stateWaitCertRequest
 }
 
 // parseCertificateList parses a Certificate message's body (RFC 8446
@@ -343,6 +398,8 @@ func (core *ConnT) handleCertificate(body []byte) {
 	// signs. Snapshot it now: by the time that message has been
 	// reassembled it is itself in the running hash.
 	core.thPeerCerts = core.transcript.Sum()
+
+	core.state = stateWaitCertVerify
 }
 
 // The two context strings a CertificateVerify's preamble can use (RFC
@@ -468,13 +525,15 @@ func (core *ConnT) handleCertificateVerify(body []byte, context string) {
 		return
 	}
 	core.peerCertVerified = true
+
+	core.state = stateWaitFinished
 }
 
 // handleServerFinished verifies the server's Finished, derives
 // application secrets, sends the client's flight (Certificate,
 // CertificateVerify, then Finished -- mTLS being mandatory, the
-// server's CertificateRequest is required to have arrived by now, or
-// this fails outright), switches to application traffic keys, and
+// server's CertificateRequest has to have arrived before its
+// Certificate was accepted), switches to application traffic keys, and
 // ONLY THEN acts on peerChainErr -- the chain itself was already
 // verified back in handleCertificate, but failing on it here, rather
 // than there, is what lets our own flight go out regardless, so the
@@ -530,14 +589,7 @@ func (core *ConnT) handleServerFinished(msg []byte) {
 	// proving we hold its key) comes first and is part of what our
 	// Finished covers -- but not of the application secrets above,
 	// which RFC 8446 section 7.1 takes from the transcript through
-	// the SERVER's Finished. certRequested being false here means
-	// the server never sent CertificateRequest at all, which mTLS
-	// being mandatory makes a protocol failure, not a quieter path.
-	if !core.certRequested {
-		core.fail("tls13: server did not request a client certificate (mTLS is mandatory)")
-		return
-	}
-
+	// the SERVER's Finished.
 	certMsg, err := buildCertificateMsg(core.ownCertDER)
 	if err != nil {
 		core.fail("tls13: " + err.Error())
