@@ -36,7 +36,7 @@ func (core *ConnT) processServerHandshakeMsg(body []byte) {
 		core.handleClientFinished(body)
 
 	default:
-		core.fail(fmt.Sprintf("tls13: unexpected handshake message %d", core.hsType))
+		core.abort(alertUnexpectedMessage, fmt.Sprintf("tls13: unexpected handshake message %d", core.hsType))
 	}
 }
 
@@ -72,26 +72,26 @@ func (core *ConnT) handleClientHello(body []byte) {
 	compression := r.bytes(int(r.u8()))
 
 	if r.over || !suites.complete() {
-		core.fail("tls13: malformed ClientHello")
+		core.abort(alertDecodeError, "tls13: malformed ClientHello")
 		return
 	}
 	if 32 < sidLen {
-		core.fail("tls13: ClientHello session id too long")
+		core.abort(alertDecodeError, "tls13: ClientHello session id too long")
 		return
 	}
 	if len(compression) != 1 || compression[0] != 0 {
 		// RFC 8446 section 4.1.2: exactly one method, null.
-		core.fail("tls13: bad ClientHello compression methods")
+		core.abort(alertIllegalParameter, "tls13: bad ClientHello compression methods")
 		return
 	}
 	if !suiteOK {
-		core.fail("tls13: client did not offer our cipher suite")
+		core.abort(alertHandshakeFailure, "tls13: client did not offer our cipher suite")
 		return
 	}
 
 	exts := r.sub(int(r.u16()))
 	if !r.complete() {
-		core.fail("tls13: bad ClientHello extensions")
+		core.abort(alertDecodeError, "tls13: bad ClientHello extensions")
 		return
 	}
 
@@ -104,7 +104,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 	for 0 < exts.len() {
 		extType, ext, ok := readExtension(exts, seen)
 		if !ok {
-			core.fail("tls13: bad ClientHello extensions")
+			core.abort(alertDecodeError, "tls13: bad ClientHello extensions")
 			return
 		}
 
@@ -117,20 +117,15 @@ func (core *ConnT) handleClientHello(body []byte) {
 				}
 			}
 			if !versions.complete() || !ext.complete() {
-				core.fail("tls13: bad supported_versions extension")
+				core.abort(alertDecodeError, "tls13: bad supported_versions extension")
 				return
 			}
 
 		case extSignatureAlgorithms:
 			gotSigAlgs = true
-			algs := ext.sub(int(ext.u16()))
-			for 0 < algs.len() {
-				if algs.u16() == sigEd25519 {
-					sigAlgOK = true
-				}
-			}
-			if !algs.complete() || !ext.complete() {
-				core.fail("tls13: bad signature_algorithms extension")
+			sigAlgOK, ok = readSigAlgs(ext)
+			if !ok {
+				core.abort(alertDecodeError, "tls13: bad signature_algorithms extension")
 				return
 			}
 
@@ -144,7 +139,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 				}
 			}
 			if !shares.complete() || !ext.complete() {
-				core.fail("tls13: bad key_share extension")
+				core.abort(alertDecodeError, "tls13: bad key_share extension")
 				return
 			}
 
@@ -157,11 +152,11 @@ func (core *ConnT) handleClientHello(body []byte) {
 	// A client that omits supported_versions is doing TLS 1.2, which
 	// this server does not speak.
 	if !gotVersion {
-		core.fail("tls13: client did not offer TLS 1.3")
+		core.abort(alertProtocolVersion, "tls13: client did not offer TLS 1.3")
 		return
 	}
 	if peerKey == nil {
-		core.fail("tls13: client sent no x25519 key share")
+		core.abort(alertHandshakeFailure, "tls13: client sent no x25519 key share")
 		return
 	}
 
@@ -169,11 +164,11 @@ func (core *ConnT) handleClientHello(body []byte) {
 	// with a certificate (RFC 8446 section 9.2), which is the only
 	// way this server does it -- and always with Ed25519.
 	if !gotSigAlgs {
-		core.fail("tls13: client sent no signature_algorithms")
+		core.abort(alertMissingExtension, "tls13: client sent no signature_algorithms")
 		return
 	}
 	if !sigAlgOK {
-		core.fail("tls13: client does not accept ed25519 signatures")
+		core.abort(alertHandshakeFailure, "tls13: client does not accept ed25519 signatures")
 		return
 	}
 
@@ -189,7 +184,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 	// An all-zero shared secret means a peer public key in the small
 	// subgroup.
 	if allZero(shared[:]) {
-		core.fail("tls13: bad client key share")
+		core.abort(alertIllegalParameter, "tls13: bad client key share")
 		return
 	}
 
@@ -301,7 +296,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 // client-role handleServerFinished (handshake.go), sides swapped.
 func (core *ConnT) handleClientFinished(msg []byte) {
 	if len(msg) != HashLen {
-		core.fail("tls13: bad Finished length")
+		core.abort(alertDecodeError, "tls13: bad Finished length")
 		return
 	}
 
@@ -312,7 +307,7 @@ func (core *ConnT) handleClientFinished(msg []byte) {
 
 	expect := Finished(core.clientHSSecret, thBefore)
 	if !constantTimeEqual(expect[:], msg) {
-		core.fail("tls13: client Finished did not verify")
+		core.abort(alertDecryptError, "tls13: client Finished did not verify")
 		return
 	}
 
@@ -324,7 +319,7 @@ func (core *ConnT) handleClientFinished(msg []byte) {
 	// both. The chain itself, when there was one, was already
 	// verified back in handleClientCertificate.
 	if !core.havePeerLeaf || !core.peerCertVerified {
-		core.fail("tls13: client did not present a certificate")
+		core.abort(alertCertificateRequired, "tls13: client did not present a certificate")
 		return
 	}
 	core.peerAuthOk = true
@@ -345,7 +340,7 @@ func (core *ConnT) handleClientFinished(msg []byte) {
 func (core *ConnT) handleClientCertificate(body []byte) {
 	chain, err := parseCertificateList(body)
 	if err != nil {
-		core.fail("tls13: " + err.Error())
+		core.abort(alertDecodeError, "tls13: "+err.Error())
 		return
 	}
 
@@ -359,13 +354,13 @@ func (core *ConnT) handleClientCertificate(body []byte) {
 
 	err = VerifyClientChain(chain, core.peerVerifyNow, core.peerFindRoot)
 	if err != nil {
-		core.fail(err.Error())
+		core.abort(alertBadCertificate, err.Error())
 		return
 	}
 
 	leaf, err := x509.Parse(chain[0])
 	if err != nil {
-		core.fail("tls13: unparseable client certificate: " + err.Error())
+		core.abort(alertBadCertificate, "tls13: unparseable client certificate: "+err.Error())
 		return
 	}
 
@@ -435,10 +430,8 @@ func buildEncryptedExtensions(w *writeBufferT) {
 // certificateRequestMsg is the complete, constant CertificateRequest
 // body (RFC 8446 section 4.3.2): empty certificate_request_context,
 // one signature_algorithms extension (mandatory) naming the one
-// algorithm this project can ever sign with -- ed25519 (0x0807). The
-// client doesn't need to parse this to know what to offer (it only
-// ever has an Ed25519 identity to offer anyway), so nothing on that
-// side parses it either.
+// algorithm this project can ever sign with -- ed25519 (0x0807). See
+// handleCertificateRequest for the client's side.
 var certificateRequestMsg = []byte{
 	0x00,       // certificate_request_context: length 0
 	0x00, 0x08, // extensions: length 8

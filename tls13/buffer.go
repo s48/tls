@@ -110,6 +110,11 @@ func (r *readBufferT) u16() uint16 {
 	return uint16(hi)<<8 | uint16(r.u8())
 }
 
+func (r *readBufferT) u24() int {
+	hi := r.u8()
+	return int(hi)<<16 | int(r.u16())
+}
+
 func (r *readBufferT) bytes(n int) []byte {
 	if n < 0 || len(r.buf) < r.at+n {
 		r.overflow()

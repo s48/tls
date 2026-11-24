@@ -412,6 +412,10 @@ func (core *ConnT) Err() error {
 // to its terminal error state -- both status (role-agnostic) and
 // state (role-specific) at once, since there's only one type to keep
 // them in step on.
+//
+// Nothing is sent to the peer: this is for a misused or broken local
+// end, and for a peer that has already reported a failure of its own.
+// When the peer is what went wrong, use abort.
 func (core *ConnT) fail(why string) {
 	if core.status == StatusFailed {
 		return
@@ -419,6 +423,18 @@ func (core *ConnT) fail(why string) {
 	core.status = StatusFailed
 	core.err = errors.New(why)
 	core.state = stateError
+}
+
+// abort is fail for an error the peer is to be told about, as RFC 8446
+// section 6.2 requires, with a fatal alert under whatever keys are
+// current. The alert is queued like any other output, so a caller has
+// to write what ProcessIncoming returns even when it also returns an
+// error.
+func (core *ConnT) abort(alert byte, why string) {
+	if !core.Failed() {
+		core.sendAlert(alertLevelFatal, alert)
+	}
+	core.fail(why)
 }
 
 // markClosed is markEstablished's counterpart for the closed terminal
@@ -488,7 +504,7 @@ func (core *ConnT) Send(appData []byte) ([]byte, error) {
 // after; waiting for the peer's reply buys nothing here.
 func (core *ConnT) Close() ([]byte, error) {
 	if core.Established() {
-		core.sendAlert(1, 0) // warning, close_notify
+		core.sendAlert(alertLevelWarning, alertCloseNotify)
 	}
 	failed := core.Failed()
 	core.markClosed()
@@ -556,7 +572,9 @@ func (core *ConnT) sendHandshake(hsType byte, body []byte) {
 // front of data, returning bytes to write back, any decrypted
 // application data, the number of trailing bytes of data that were
 // not part of a complete record, and an error if the connection
-// failed. The caller must save those trailing bytes and prepend them
+// failed -- in which case the bytes to write back still have to be
+// written, as they include the alert telling the peer so. The caller
+// must save those trailing bytes and prepend them
 // to whatever it reads next before calling ProcessIncoming again.
 func (core *ConnT) ProcessIncoming(data []byte) ([]byte, []byte, int, error) {
 	for 0 < len(data) && !core.Failed() && !core.Closed() {
@@ -581,7 +599,7 @@ func (core *ConnT) processIncomingMessage(data []byte) []byte {
 	}
 	bodyLen := int(data[3])<<8 | int(data[4])
 	if maxRecord < bodyLen {
-		core.fail("tls13: oversized record")
+		core.abort(alertRecordOverflow, "tls13: oversized record")
 		return data
 	}
 	if len(data) < 5+bodyLen {
@@ -611,7 +629,7 @@ func (core *ConnT) processRecord(recType byte, body []byte) {
 			// Which record, how long, and under which keys. A tag
 			// mismatch on the first record after a key change is a
 			// different bug from one in the middle of a stream.
-			core.fail(fmt.Sprintf(
+			core.abort(alertBadRecordMAC, fmt.Sprintf(
 				"tls13: record %d (%d bytes, seq %d) failed to decrypt",
 				core.nRecords, len(body), core.rx.seq))
 			return
@@ -636,7 +654,7 @@ func (core *ConnT) processRecord(recType byte, body []byte) {
 		// peerAuthOk as well as Established() -- see the comment on
 		// Send for why this is never collapsed into one flag.
 		if !core.Established() || !core.peerAuthOk {
-			core.fail("tls13: early application data")
+			core.abort(alertUnexpectedMessage, "tls13: early application data")
 			return
 		}
 		if 0 < len(body) {
@@ -649,20 +667,20 @@ func (core *ConnT) processRecord(recType byte, body []byte) {
 			// and it must be ANSWERED with one of our own before
 			// the state changes, or the peer sits waiting for it
 			// (OpenSSL's unwrap() blocks until the client replies).
-			if body[1] == 0 {
+			if body[1] == alertCloseNotify {
 				if core.Established() {
-					core.sendAlert(1, 0)
+					core.sendAlert(alertLevelWarning, alertCloseNotify)
 				}
 				core.markClosed()
 				return
 			}
 			core.fail(fmt.Sprintf("tls13: peer sent alert %d", body[1]))
 		} else {
-			core.fail("tls13: malformed alert")
+			core.abort(alertDecodeError, "tls13: malformed alert")
 		}
 
 	default:
-		core.fail("tls13: unknown record type")
+		core.abort(alertUnexpectedMessage, "tls13: unknown record type")
 	}
 }
 
@@ -685,7 +703,7 @@ func (core *ConnT) processPlaintextRecord(recType byte, body []byte) {
 		return
 	}
 
-	core.fail("tls13: unexpected plaintext record")
+	core.abort(alertUnexpectedMessage, "tls13: unexpected plaintext record")
 }
 
 // feedHandshake reassembles handshake bytes, which may span records
@@ -728,7 +746,7 @@ func (core *ConnT) feedHandshake(p []byte) {
 
 			core.hsBody.Reset()
 			if core.hsBody.Cap() < core.hsNeed {
-				core.fail("tls13: handshake message too large")
+				core.abort(alertHandshakeFailure, "tls13: handshake message too large")
 				return
 			}
 
@@ -777,7 +795,7 @@ func (core *ConnT) processHandshakeMsg(body []byte, trailing int) {
 	switch core.hsType {
 	case hsClientHello, hsServerHello, hsFinished, hsKeyUpdate:
 		if trailing != 0 {
-			core.fail("tls13: handshake data spans a key change")
+			core.abort(alertUnexpectedMessage, "tls13: handshake data spans a key change")
 			return
 		}
 	}
@@ -787,7 +805,15 @@ func (core *ConnT) processHandshakeMsg(body []byte, trailing int) {
 		// already switched its own keys, so ignoring it means
 		// every subsequent record fails to decrypt.
 		if core.state != stateEstablished {
-			core.fail("tls13: early KeyUpdate")
+			core.abort(alertUnexpectedMessage, "tls13: early KeyUpdate")
+			return
+		}
+		if len(body) != 1 {
+			core.abort(alertDecodeError, "tls13: bad KeyUpdate")
+			return
+		}
+		if 1 < body[0] {
+			core.abort(alertIllegalParameter, "tls13: bad KeyUpdate")
 			return
 		}
 		rxSecret, txSecret := &core.serverAPSecret, &core.clientAPSecret
@@ -797,7 +823,7 @@ func (core *ConnT) processHandshakeMsg(body []byte, trailing int) {
 		UpdateTrafficSecret(rxSecret)
 		TrafficKeys(*rxSecret, &core.rx)
 		// request_update == 1 asks us to rekey our side too.
-		if 1 <= len(body) && body[0] == 1 {
+		if body[0] == 1 {
 			core.sendHandshake(hsKeyUpdate, []byte{0})
 			UpdateTrafficSecret(txSecret)
 			TrafficKeys(*txSecret, &core.tx)

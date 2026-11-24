@@ -57,16 +57,12 @@ func (core *ConnT) processClientHandshakeMsg(body []byte) {
 		// server's Finished, in the client's flight, encrypted under
 		// the client handshake key, and in the transcript after
 		// everything the server sent; see handleServerFinished.
-		if len(body) < 1 || body[0] != 0 {
-			core.fail("tls13: bad CertificateRequest")
-			return
-		}
-		core.state = stateWaitCert
+		core.handleCertificateRequest(body)
 
 	case core.hsType == hsCertificate && core.state == stateWaitCertRequest:
 		// Legal in TLS, but not here: named explicitly because it is
 		// what connecting to a server without mTLS looks like.
-		core.fail("tls13: server did not request a client certificate (mTLS is mandatory)")
+		core.abort(alertHandshakeFailure, "tls13: server did not request a client certificate (mTLS is mandatory)")
 
 	case core.hsType == hsCertificate && core.state == stateWaitCert:
 		core.handleCertificate(body)
@@ -82,7 +78,7 @@ func (core *ConnT) processClientHandshakeMsg(body []byte) {
 		// something to store and never use.
 
 	default:
-		core.fail(fmt.Sprintf("tls13: unexpected handshake message %d", core.hsType))
+		core.abort(alertUnexpectedMessage, fmt.Sprintf("tls13: unexpected handshake message %d", core.hsType))
 	}
 }
 
@@ -134,7 +130,7 @@ func (core *ConnT) handleServerHello(msg []byte) {
 	r.u16() // legacy_version
 	random := r.bytes(32)
 	if r.over {
-		core.fail("tls13: truncated ServerHello")
+		core.abort(alertDecodeError, "tls13: truncated ServerHello")
 		return
 	}
 
@@ -142,7 +138,7 @@ func (core *ConnT) handleServerHello(msg []byte) {
 		// Only happens if the server rejects every group offered,
 		// and x25519 is universal. Named explicitly so the failure
 		// is not a mystery if it ever does.
-		core.fail("tls13: server asked for a different key exchange group")
+		core.abort(alertHandshakeFailure, "tls13: server asked for a different key exchange group")
 		return
 	}
 
@@ -153,28 +149,28 @@ func (core *ConnT) handleServerHello(msg []byte) {
 	compression := r.u8()
 
 	if r.over {
-		core.fail("tls13: truncated ServerHello")
+		core.abort(alertDecodeError, "tls13: truncated ServerHello")
 		return
 	}
 
 	// RFC 8446 section 4.1.3: the session id must be ours, echoed, and
 	// the compression method null.
 	if !bytes.Equal(sessionID, core.sessionID[:]) {
-		core.fail("tls13: server did not echo our session id")
+		core.abort(alertIllegalParameter, "tls13: server did not echo our session id")
 		return
 	}
 	if compression != 0 {
-		core.fail("tls13: bad ServerHello compression method")
+		core.abort(alertIllegalParameter, "tls13: bad ServerHello compression method")
 		return
 	}
 	if suite != suiteChaCha20 {
-		core.fail("tls13: server chose a cipher suite we did not offer")
+		core.abort(alertIllegalParameter, "tls13: server chose a cipher suite we did not offer")
 		return
 	}
 
 	exts := r.sub(int(r.u16()))
 	if !r.complete() {
-		core.fail("tls13: bad ServerHello extensions")
+		core.abort(alertDecodeError, "tls13: bad ServerHello extensions")
 		return
 	}
 
@@ -185,7 +181,7 @@ func (core *ConnT) handleServerHello(msg []byte) {
 	for 0 < exts.len() {
 		extType, ext, ok := readExtension(exts, seen)
 		if !ok {
-			core.fail("tls13: bad ServerHello extensions")
+			core.abort(alertDecodeError, "tls13: bad ServerHello extensions")
 			return
 		}
 
@@ -193,11 +189,11 @@ func (core *ConnT) handleServerHello(msg []byte) {
 		case extSupportedVersions:
 			version := ext.u16()
 			if !ext.complete() {
-				core.fail("tls13: bad supported_versions extension")
+				core.abort(alertDecodeError, "tls13: bad supported_versions extension")
 				return
 			}
 			if version != 0x0304 {
-				core.fail("tls13: server did not select TLS 1.3")
+				core.abort(alertProtocolVersion, "tls13: server did not select TLS 1.3")
 				return
 			}
 			gotVersion = true
@@ -206,11 +202,11 @@ func (core *ConnT) handleServerHello(msg []byte) {
 			group := ext.u16()
 			key := ext.bytes(int(ext.u16()))
 			if !ext.complete() {
-				core.fail("tls13: bad key_share extension")
+				core.abort(alertDecodeError, "tls13: bad key_share extension")
 				return
 			}
 			if group != groupX25519 || len(key) != 32 {
-				core.fail("tls13: server key share is not x25519")
+				core.abort(alertIllegalParameter, "tls13: server key share is not x25519")
 				return
 			}
 			peer = key
@@ -219,7 +215,7 @@ func (core *ConnT) handleServerHello(msg []byte) {
 			// RFC 8446 section 4.2: a response to something we did
 			// not ask for. (What we did ask for, other than the two
 			// above, is not answered in a ServerHello.)
-			core.fail("tls13: unexpected ServerHello extension")
+			core.abort(unexpectedExtensionAlert(extType), "tls13: unexpected ServerHello extension")
 			return
 		}
 	}
@@ -228,11 +224,11 @@ func (core *ConnT) handleServerHello(msg []byte) {
 	// is not a downgrade to accept quietly: everything below
 	// depends on 1.3 framing.
 	if !gotVersion {
-		core.fail("tls13: server did not select TLS 1.3")
+		core.abort(alertProtocolVersion, "tls13: server did not select TLS 1.3")
 		return
 	}
 	if peer == nil {
-		core.fail("tls13: server sent no key share")
+		core.abort(alertMissingExtension, "tls13: server sent no key share")
 		return
 	}
 
@@ -241,7 +237,7 @@ func (core *ConnT) handleServerHello(msg []byte) {
 	// An all-zero shared secret means a peer public key in the small
 	// subgroup.
 	if allZero(shared[:]) {
-		core.fail("tls13: bad server key share")
+		core.abort(alertIllegalParameter, "tls13: bad server key share")
 		return
 	}
 
@@ -259,6 +255,11 @@ func (core *ConnT) handleServerHello(msg []byte) {
 	TrafficKeys(core.serverHSSecret, &core.rx)
 	core.rxEncrypted = true
 
+	// Nothing more goes out until the server's Finished has arrived,
+	// unless it is an alert.
+	TrafficKeys(core.clientHSSecret, &core.tx)
+	core.txEncrypted = true
+
 	core.state = stateWaitEE
 }
 
@@ -271,7 +272,7 @@ func (core *ConnT) handleEncryptedExtensions(body []byte) {
 	r := newReadBuffer(body)
 	exts := r.sub(int(r.u16()))
 	if !r.complete() {
-		core.fail("tls13: bad EncryptedExtensions")
+		core.abort(alertDecodeError, "tls13: bad EncryptedExtensions")
 		return
 	}
 
@@ -279,16 +280,91 @@ func (core *ConnT) handleEncryptedExtensions(body []byte) {
 	for 0 < exts.len() {
 		extType, _, ok := readExtension(exts, seen)
 		if !ok {
-			core.fail("tls13: bad EncryptedExtensions")
+			core.abort(alertDecodeError, "tls13: bad EncryptedExtensions")
 			return
 		}
 		if extType != extSupportedGroups {
-			core.fail("tls13: unexpected extension in EncryptedExtensions")
+			core.abort(unexpectedExtensionAlert(extType), "tls13: unexpected extension in EncryptedExtensions")
 			return
 		}
 	}
 
 	core.state = stateWaitCertRequest
+}
+
+// unexpectedExtensionAlert picks the alert for an extension the server
+// may not send where it did: one our ClientHello never offered, or one
+// it did offer but that does not belong in this message (RFC 8446
+// section 4.2).
+func unexpectedExtensionAlert(extType uint16) byte {
+	switch extType {
+	case extSupportedVersions, extSupportedGroups, extSignatureAlgorithms, extKeyShare:
+		return alertIllegalParameter
+	}
+	return alertUnsupportedExtension
+}
+
+// readSigAlgs parses a signature_algorithms extension. hasEd25519
+// reports whether it lists the one algorithm this project signs with;
+// ok is false if it is malformed.
+func readSigAlgs(ext *readBufferT) (hasEd25519, ok bool) {
+	algs := ext.sub(int(ext.u16()))
+	for 0 < algs.len() {
+		if algs.u16() == sigEd25519 {
+			hasEd25519 = true
+		}
+	}
+	return hasEd25519, algs.complete() && ext.complete()
+}
+
+// handleCertificateRequest checks the server's CertificateRequest (RFC
+// 8446 section 4.3.2). It is answered later, in handleServerFinished;
+// all that has to be known now is that our answer, which is always an
+// Ed25519 signature, will be one the server accepts. Unlike a server's
+// other extensions these are requests, not answers, so ones we do not
+// recognize MUST be ignored.
+func (core *ConnT) handleCertificateRequest(body []byte) {
+	r := newReadBuffer(body)
+	context := r.bytes(int(r.u8()))
+	exts := r.sub(int(r.u16()))
+	if !r.complete() {
+		core.abort(alertDecodeError, "tls13: bad CertificateRequest")
+		return
+	}
+	if len(context) != 0 {
+		// Only used in post-handshake authentication.
+		core.abort(alertIllegalParameter, "tls13: bad CertificateRequest context")
+		return
+	}
+
+	gotSigAlgs := false
+	sigAlgOK := false
+	seen := map[uint16]bool{}
+	for 0 < exts.len() {
+		extType, ext, ok := readExtension(exts, seen)
+		if !ok {
+			core.abort(alertDecodeError, "tls13: bad CertificateRequest extensions")
+			return
+		}
+		if extType == extSignatureAlgorithms {
+			gotSigAlgs = true
+			sigAlgOK, ok = readSigAlgs(ext)
+			if !ok {
+				core.abort(alertDecodeError, "tls13: bad signature_algorithms extension")
+				return
+			}
+		}
+	}
+	if !gotSigAlgs {
+		core.abort(alertMissingExtension, "tls13: CertificateRequest has no signature_algorithms")
+		return
+	}
+	if !sigAlgOK {
+		core.abort(alertHandshakeFailure, "tls13: server does not accept ed25519 signatures")
+		return
+	}
+
+	core.state = stateWaitCert
 }
 
 // parseCertificateList parses a Certificate message's body (RFC 8446
@@ -300,50 +376,35 @@ func (core *ConnT) handleEncryptedExtensions(body []byte) {
 // acceptable is the caller's call (a server allows it, as a
 // compliant decline of CertificateRequest; a client does not).
 func parseCertificateList(body []byte) ([][]byte, error) {
-	if len(body) < 1 {
-		return nil, errors.New("truncated Certificate")
+	r := newReadBuffer(body)
+	context := r.bytes(int(r.u8()))
+	list := r.sub(r.u24())
+	if !r.complete() {
+		return nil, errors.New("malformed Certificate")
 	}
-
-	at := 1 + int(body[0]) // certificate_request_context
-	if len(body) < at+3 {
-		return nil, errors.New("truncated Certificate")
-	}
-
-	listLen := int(body[at])<<16 | int(body[at+1])<<8 | int(body[at+2])
-	at += 3
-	listEnd := at + listLen
-	if len(body) < listEnd {
-		return nil, errors.New("bad certificate list length")
+	if len(context) != 0 {
+		// Only used in post-handshake authentication.
+		return nil, errors.New("bad Certificate context")
 	}
 
 	var chain [][]byte
 
-	for at+3 <= listEnd {
-		clen := int(body[at])<<16 | int(body[at+1])<<8 | int(body[at+2])
-		at += 3
-		if listEnd < at+clen {
-			return nil, errors.New("bad certificate length")
+	for 0 < list.len() {
+		cert := list.bytes(list.u24())
+		list.bytes(int(list.u16())) // extensions, ignored
+		if list.over {
+			return nil, errors.New("malformed certificate entry")
 		}
-
-		if len(chain) < MaxChain {
-			chain = append(chain, body[at:at+clen])
-		} else {
+		if len(cert) == 0 {
+			return nil, errors.New("empty certificate entry")
+		}
+		if MaxChain <= len(chain) {
 			// More certificates than a real chain ever has.
 			// Refusing beats silently ignoring the tail, since the
 			// ignored part might be the one that mattered.
 			return nil, errors.New("certificate chain too long")
 		}
-
-		at += clen
-
-		if listEnd < at+2 {
-			return nil, errors.New("truncated certificate entry")
-		}
-		extLen := int(body[at])<<8 | int(body[at+1])
-		at += 2 + extLen
-		if listEnd < at {
-			return nil, errors.New("bad certificate extensions")
-		}
+		chain = append(chain, cert)
 	}
 
 	return chain, nil
@@ -367,11 +428,11 @@ func parseCertificateList(body []byte) ([][]byte, error) {
 func (core *ConnT) handleCertificate(body []byte) {
 	chain, err := parseCertificateList(body)
 	if err != nil {
-		core.fail("tls13: " + err.Error())
+		core.abort(alertDecodeError, "tls13: "+err.Error())
 		return
 	}
 	if len(chain) == 0 {
-		core.fail("tls13: server sent an empty chain")
+		core.abort(alertDecodeError, "tls13: server sent an empty chain")
 		return
 	}
 
@@ -379,7 +440,7 @@ func (core *ConnT) handleCertificate(body []byte) {
 
 	leaf, err := x509.Parse(chain[0])
 	if err != nil {
-		core.fail("tls13: unparseable server certificate: " + err.Error())
+		core.abort(alertBadCertificate, "tls13: unparseable server certificate: "+err.Error())
 		return
 	}
 
@@ -447,16 +508,16 @@ type peerKeyT struct {
 // 4.4.3). Shared between a client checking the server's
 // CertificateVerify and a server checking a client's (mTLS) -- the
 // algorithm switch and per-algorithm verification are identical
-// either way.
-func verifyCertificateVerify(key peerKeyT, preamble []byte, body []byte) error {
+// either way. On failure it also returns the alert to send.
+func verifyCertificateVerify(key peerKeyT, preamble []byte, body []byte) (alert byte, err error) {
 	if len(body) < 4 {
-		return errors.New("truncated CertificateVerify")
+		return alertDecodeError, errors.New("truncated CertificateVerify")
 	}
 
 	alg := uint16(body[0])<<8 | uint16(body[1])
 	siglen := int(uint16(body[2])<<8 | uint16(body[3]))
 	if 4+siglen != len(body) {
-		return errors.New("bad CertificateVerify length")
+		return alertDecodeError, errors.New("bad CertificateVerify length")
 	}
 	sig := body[4 : 4+siglen]
 
@@ -466,14 +527,14 @@ func verifyCertificateVerify(key peerKeyT, preamble []byte, body []byte) error {
 
 	case 0x0403: // ecdsa_secp256r1_sha256
 		if key.alg != x509.KeyECP256 || len(key.ecPoint) != 65 {
-			return errors.New("signature algorithm does not match the key")
+			return alertIllegalParameter, errors.New("signature algorithm does not match the key")
 		}
 		r, s, err := ecdsaSplit(sig)
 		if err != nil {
-			return errors.New("malformed ECDSA CertificateVerify: " + err.Error())
+			return alertDecodeError, errors.New("malformed ECDSA CertificateVerify: " + err.Error())
 		}
 		if !ecdsa.Verify(ecdsa.P256, key.ecPoint, r, s, hash[:]) {
-			return errors.New("the peer did not prove it holds its own key")
+			return alertDecryptError, errors.New("the peer did not prove it holds its own key")
 		}
 
 	// P-384 and Ed25519 keys. Offered so that a peer whose key is
@@ -481,32 +542,32 @@ func verifyCertificateVerify(key peerKeyT, preamble []byte, body []byte) error {
 	// in an alert before anything was verified.
 	case 0x0503: // ecdsa_secp384r1_sha384
 		if key.alg != x509.KeyECP384 || len(key.ecPoint) != 97 {
-			return errors.New("signature algorithm does not match the key")
+			return alertIllegalParameter, errors.New("signature algorithm does not match the key")
 		}
 		r, s, err := ecdsaSplit(sig)
 		if err != nil {
-			return errors.New("malformed ECDSA CertificateVerify: " + err.Error())
+			return alertDecodeError, errors.New("malformed ECDSA CertificateVerify: " + err.Error())
 		}
 		h384 := sha384.Sum384(preamble)
 		if !ecdsa.Verify(ecdsa.P384, key.ecPoint, r, s, h384[:]) {
-			return errors.New("the peer did not prove it holds its own key")
+			return alertDecryptError, errors.New("the peer did not prove it holds its own key")
 		}
 
 	case 0x0807: // ed25519
 		// Signs the content itself, not a hash of it (RFC 8446
 		// section 4.4.3, RFC 8032).
 		if key.alg != x509.KeyEd25519 || len(key.ecPoint) != 32 {
-			return errors.New("signature algorithm does not match the key")
+			return alertIllegalParameter, errors.New("signature algorithm does not match the key")
 		}
 		if siglen != 64 || !ed25519.Verify(key.ecPoint, preamble, sig) {
-			return errors.New("the peer did not prove it holds its own key")
+			return alertDecryptError, errors.New("the peer did not prove it holds its own key")
 		}
 
 	default:
-		return errors.New("unsupported CertificateVerify algorithm")
+		return alertIllegalParameter, errors.New("unsupported CertificateVerify algorithm")
 	}
 
-	return nil
+	return 0, nil
 }
 
 // handleCertificateVerify is the proof that the server holds the
@@ -515,13 +576,13 @@ func verifyCertificateVerify(key peerKeyT, preamble []byte, body []byte) error {
 // from handle_certificate_verify.
 func (core *ConnT) handleCertificateVerify(body []byte, context string) {
 	if !core.havePeerLeaf || core.thPeerCerts == nil {
-		core.fail("tls13: CertificateVerify before Certificate")
+		core.abort(alertUnexpectedMessage, "tls13: CertificateVerify before Certificate")
 		return
 	}
 	preamble := certificateVerifyPreamble(core.thPeerCerts, context)
-	err := verifyCertificateVerify(core.peerKey, preamble, body)
+	alert, err := verifyCertificateVerify(core.peerKey, preamble, body)
 	if err != nil {
-		core.fail("tls13: " + err.Error())
+		core.abort(alert, "tls13: "+err.Error())
 		return
 	}
 	core.peerCertVerified = true
@@ -545,7 +606,7 @@ func (core *ConnT) handleCertificateVerify(body []byte, context string) {
 // didn't.
 func (core *ConnT) handleServerFinished(msg []byte) {
 	if len(msg) != HashLen {
-		core.fail("tls13: bad Finished length")
+		core.abort(alertDecodeError, "tls13: bad Finished length")
 		return
 	}
 
@@ -559,7 +620,7 @@ func (core *ConnT) handleServerFinished(msg []byte) {
 	if !constantTimeEqual(expect[:], msg) {
 		// Either the server is not who it shares a secret with, or
 		// the schedule is wrong.
-		core.fail("tls13: server Finished did not verify")
+		core.abort(alertDecryptError, "tls13: server Finished did not verify")
 		return
 	}
 
@@ -568,7 +629,7 @@ func (core *ConnT) handleServerFinished(msg []byte) {
 	// skipped a message, and continuing would authenticate nothing.
 	// (The chain itself was already verified in handleCertificate.)
 	if !core.havePeerLeaf || !core.peerCertVerified {
-		core.fail("tls13: server never sent a certificate")
+		core.abort(alertUnexpectedMessage, "tls13: server never sent a certificate")
 		return
 	}
 
@@ -579,12 +640,10 @@ func (core *ConnT) handleServerFinished(msg []byte) {
 
 	core.masterSecret = MasterSecret(core.handshakeSecret)
 
-	// The client's own Finished is sent under the HANDSHAKE keys and
-	// covers the same transcript, so it has to go out before the
-	// transmit keys are switched.
-	TrafficKeys(core.clientHSSecret, &core.tx)
-	core.txEncrypted = true
-
+	// The client's own Finished is sent under the HANDSHAKE keys,
+	// current since handleServerHello, and covers the same transcript,
+	// so it has to go out before the transmit keys are switched.
+	//
 	// The requested client Certificate (plus the CertificateVerify
 	// proving we hold its key) comes first and is part of what our
 	// Finished covers -- but not of the application secrets above,
@@ -625,7 +684,7 @@ func (core *ConnT) handleServerFinished(msg []byte) {
 	// wire -- see this function's own comment for why here and not
 	// in handleCertificate, where it was actually computed.
 	if core.peerChainErr != nil {
-		core.fail(core.peerChainErr.Error())
+		core.abort(alertBadCertificate, core.peerChainErr.Error())
 		return
 	}
 	core.peerAuthOk = true

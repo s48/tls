@@ -21,6 +21,26 @@ const (
 	hsKeyUpdate           = 24
 )
 
+// Alert levels and descriptions (RFC 8446 section 6).
+const (
+	alertLevelWarning = 1
+	alertLevelFatal   = 2
+
+	alertCloseNotify          = 0
+	alertUnexpectedMessage    = 10
+	alertBadRecordMAC         = 20
+	alertRecordOverflow       = 22
+	alertHandshakeFailure     = 40
+	alertBadCertificate       = 42
+	alertIllegalParameter     = 47
+	alertDecodeError          = 50
+	alertDecryptError         = 51
+	alertProtocolVersion      = 70
+	alertMissingExtension     = 109
+	alertUnsupportedExtension = 110
+	alertCertificateRequired  = 116
+)
+
 var errOversizedRecord = errors.New("tls13: outgoing record too large")
 
 // plaintextRecordBytes builds a plaintext (pre-encryption) record:
