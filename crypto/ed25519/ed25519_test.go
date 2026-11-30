@@ -5,9 +5,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"math/big"
 	"testing"
-
-	"tls13/crypto/bignum"
 )
 
 func hb(t *testing.T, s string) []byte {
@@ -139,12 +138,22 @@ func TestMalleability(t *testing.T) {
 		t.Fatal("baseline signature did not verify")
 	}
 
-	// S is sig[32:64], little-endian. Add L to it.
-	s := leBytesToInt(sig[32:64])
-	sum := intToLE32(bignum.Add(s, scalarL))
+	// S is sig[32:64], little-endian. Add L to it; S + L < 2^254, so
+	// it still fits.
+	reverse := func(b []byte) []byte {
+		r := make([]byte, len(b))
+		for i := range b {
+			r[len(b)-1-i] = b[i]
+		}
+		return r
+	}
+	l, _ := new(big.Int).SetString("1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed", 16)
+	sum := new(big.Int).SetBytes(reverse(sig[32:64]))
+	sum.Add(sum, l)
+	sumLE := reverse(sum.FillBytes(make([]byte, 32)))
 
 	mutated := append([]byte{}, sig...)
-	copy(mutated[32:], sum[:])
+	copy(mutated[32:], sumLE)
 	if bytes.Equal(mutated, sig) {
 		t.Fatal("mutation was a no-op; test is broken")
 	}

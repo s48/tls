@@ -13,65 +13,107 @@ type affinePointT struct {
 	inf  bool
 }
 
-// pointDouble doubles p. Points and aMont, the curve coefficient, are
-// in Montgomery form.
-func pointDouble(p affinePointT, P, aMont bignum.IntT, pCtx *bignum.MontCtx) affinePointT {
-	if p.inf || p.y.IsZero() {
-		return affinePointT{inf: true}
-	}
-
-	xx := pCtx.MulMod(p.x, p.x)
-	// Adding avoids putting 3 into Montgomery form.
-	threeXX := bignum.ModAdd(bignum.ModAdd(xx, xx, P), xx, P)
-	num := bignum.ModAdd(threeXX, aMont, P)
-	den := bignum.ModAdd(p.y, p.y, P)
-	denInv, _ := bignum.ModInverse(pCtx.FromMont(den), P) // can't fail: p.y != 0, so den != 0 mod the prime P
-	lambda := pCtx.MulMod(num, pCtx.ToMont(denInv))
-
-	x3 := bignum.ModSub(pCtx.MulMod(lambda, lambda), bignum.ModAdd(p.x, p.x, P), P)
-	y3 := bignum.ModSub(pCtx.MulMod(bignum.ModSub(p.x, x3, P), lambda), p.y, P)
-
-	return affinePointT{x: x3, y: y3}
+// workT is the workspace for one Verify: a field for p and one for n,
+// with their scratch space, and the working values.
+type workT struct {
+	cv     *curveParamsT
+	fp, fn bignum.FieldT
+	// pointDouble and pointAdd
+	xx, num, den, lambda, x3, y3 bignum.IntT
+	// scalarMult
+	acc, addend affinePointT
+	// Verify
+	lhs, rhs, t, r, s, e, sInv, u1, u2 bignum.IntT
+	q, p1, p2                          affinePointT
 }
 
-// pointAdd adds two points in Montgomery form.
-func pointAdd(p1, p2 affinePointT, P, aMont bignum.IntT, pCtx *bignum.MontCtx) affinePointT {
+func (w *workT) init(cv *curveParamsT) {
+	w.cv = cv
+	w.fp.Init(cv.pCtx)
+	w.fn.Init(cv.nCtx)
+}
+
+// pointDouble sets dst to 2p. Points are in Montgomery form. dst may be
+// p.
+func pointDouble(w *workT, dst, p *affinePointT) {
+	if p.inf || p.y.IsZero() {
+		dst.inf = true
+		return
+	}
+	f := &w.fp
+
+	// lambda = (3x^2 + a) / 2y. Adding avoids putting 3 into Montgomery
+	// form.
+	f.Mul(&w.xx, &p.x, &p.x)
+	f.Add(&w.num, &w.xx, &w.xx)
+	f.Add(&w.num, &w.num, &w.xx)
+	f.Add(&w.num, &w.num, &w.cv.aMont)
+	f.Add(&w.den, &p.y, &p.y)
+	f.Inverse(&w.den, &w.den) // can't fail: p.y != 0, so den != 0 mod the prime p
+	f.Mul(&w.lambda, &w.num, &w.den)
+
+	// x3 = lambda^2 - 2x, y3 = (x - x3) lambda - y
+	f.Mul(&w.x3, &w.lambda, &w.lambda)
+	f.Sub(&w.x3, &w.x3, &p.x)
+	f.Sub(&w.x3, &w.x3, &p.x)
+	f.Sub(&w.y3, &p.x, &w.x3)
+	f.Mul(&w.y3, &w.y3, &w.lambda)
+	f.Sub(&dst.y, &w.y3, &p.y)
+	dst.x.Set(&w.x3)
+	dst.inf = false
+}
+
+// pointAdd sets dst to p1 + p2. Points are in Montgomery form. dst may
+// be p1 or p2.
+func pointAdd(w *workT, dst, p1, p2 *affinePointT) {
 	if p1.inf {
-		return p2
+		*dst = *p2
+		return
 	}
 	if p2.inf {
-		return p1
+		*dst = *p1
+		return
 	}
-	if p1.x.Cmp(p2.x) == 0 {
-		if bignum.ModAdd(p1.y, p2.y, P).IsZero() {
-			return affinePointT{inf: true}
+	f := &w.fp
+	if p1.x.Cmp(&p2.x) == 0 {
+		f.Add(&w.num, &p1.y, &p2.y)
+		if w.num.IsZero() {
+			dst.inf = true
+			return
 		}
-		return pointDouble(p1, P, aMont, pCtx)
+		pointDouble(w, dst, p1)
+		return
 	}
 
-	num := bignum.ModSub(p2.y, p1.y, P)
-	den := bignum.ModSub(p2.x, p1.x, P)
-	denInv, _ := bignum.ModInverse(pCtx.FromMont(den), P) // can't fail: p1.x != p2.x, so den != 0 mod P
-	lambda := pCtx.MulMod(num, pCtx.ToMont(denInv))
+	// lambda = (y2 - y1) / (x2 - x1)
+	f.Sub(&w.num, &p2.y, &p1.y)
+	f.Sub(&w.den, &p2.x, &p1.x)
+	f.Inverse(&w.den, &w.den) // can't fail: p1.x != p2.x, so den != 0 mod p
+	f.Mul(&w.lambda, &w.num, &w.den)
 
-	x3 := bignum.ModSub(bignum.ModSub(pCtx.MulMod(lambda, lambda), p1.x, P), p2.x, P)
-	y3 := bignum.ModSub(pCtx.MulMod(bignum.ModSub(p1.x, x3, P), lambda), p1.y, P)
-
-	return affinePointT{x: x3, y: y3}
+	// x3 = lambda^2 - x1 - x2, y3 = (x1 - x3) lambda - y1
+	f.Mul(&w.x3, &w.lambda, &w.lambda)
+	f.Sub(&w.x3, &w.x3, &p1.x)
+	f.Sub(&w.x3, &w.x3, &p2.x)
+	f.Sub(&w.y3, &p1.x, &w.x3)
+	f.Mul(&w.y3, &w.y3, &w.lambda)
+	f.Sub(&dst.y, &w.y3, &p1.y)
+	dst.x.Set(&w.x3)
+	dst.inf = false
 }
 
-// scalarMult is plain double-and-add. k, p and the result are in
-// ordinary form.
-func scalarMult(k bignum.IntT, p affinePointT, P, aMont bignum.IntT, pCtx *bignum.MontCtx) affinePointT {
-	result := affinePointT{inf: true}
-	addend := affinePointT{x: pCtx.ToMont(p.x), y: pCtx.ToMont(p.y)}
-	for i := 0; i < k.Bits(); i++ {
+// scalarMult sets dst to k*p, by plain double-and-add from the low bit.
+// Points are in Montgomery form. dst may be p.
+func scalarMult(w *workT, dst *affinePointT, k *bignum.IntT, p *affinePointT) {
+	w.acc.inf = true
+	w.addend = *p
+	for i := range k.Bits() {
 		if k.Bit(i) == 1 {
-			result = pointAdd(result, addend, P, aMont, pCtx)
+			pointAdd(w, &w.acc, &w.acc, &w.addend)
 		}
-		addend = pointDouble(addend, P, aMont, pCtx)
+		pointDouble(w, &w.addend, &w.addend)
 	}
-	return affinePointT{x: pCtx.FromMont(result.x), y: pCtx.FromMont(result.y), inf: result.inf}
+	*dst = w.acc
 }
 
 func trimLeadingZeros(b []byte) []byte {
@@ -100,25 +142,29 @@ func Verify(curve CurveT, point_, r, s, hash []byte) bool {
 		return false
 	}
 
-	P, N := cv.p, cv.n
-	pCtx, aMont := &cv.pCtx, cv.aMont
+	var w workT
+	w.init(cv)
+	f := &w.fp
 
 	// Can't fail: nb is well under MaxBits.
-	qx, _ := bignum.FromBytes(point_[1 : 1+nb])
-	qy, _ := bignum.FromBytes(point_[1+nb : 1+2*nb])
-	if P.Cmp(qx) <= 0 || P.Cmp(qy) <= 0 {
+	w.q.x.SetBE(point_[1 : 1+nb])
+	w.q.y.SetBE(point_[1+nb : 1+2*nb])
+	if cv.p.Cmp(&w.q.x) <= 0 || cv.p.Cmp(&w.q.y) <= 0 {
 		return false
 	}
 
 	// The point must be on the curve: y^2 == x^3 - 3x + b.
-	qxMont := pCtx.ToMont(qx)
-	qyMont := pCtx.ToMont(qy)
-	lhs := pCtx.MulMod(qyMont, qyMont)
-	qx2 := pCtx.MulMod(qxMont, qxMont)
-	qx3 := pCtx.MulMod(qx2, qxMont)
-	threeX := bignum.ModAdd(bignum.ModAdd(qxMont, qxMont, P), qxMont, P) // 3*qx via addition, as in pointDouble
-	rhs := bignum.ModAdd(bignum.ModSub(qx3, threeX, P), cv.bMont, P)
-	if lhs.Cmp(rhs) != 0 {
+	f.ToMont(&w.q.x, &w.q.x)
+	f.ToMont(&w.q.y, &w.q.y)
+	w.q.inf = false
+	f.Mul(&w.lhs, &w.q.y, &w.q.y)
+	f.Mul(&w.rhs, &w.q.x, &w.q.x)
+	f.Mul(&w.rhs, &w.rhs, &w.q.x)
+	f.Add(&w.t, &w.q.x, &w.q.x) // 3x via addition, as in pointDouble
+	f.Add(&w.t, &w.t, &w.q.x)
+	f.Sub(&w.rhs, &w.rhs, &w.t)
+	f.Add(&w.rhs, &w.rhs, &cv.bMont)
+	if w.lhs.Cmp(&w.rhs) != 0 {
 		return false
 	}
 
@@ -128,72 +174,58 @@ func Verify(curve CurveT, point_, r, s, hash []byte) bool {
 	if len(r) == 0 || nb < len(r) || len(s) == 0 || nb < len(s) {
 		return false
 	}
-	R, err := bignum.FromBytes(r)
-	if err != nil {
-		return false
-	}
-	S, err := bignum.FromBytes(s)
-	if err != nil {
-		return false
-	}
+	w.r.SetBE(r) // can't fail: no longer than nb
+	w.s.SetBE(s)
 
 	// A zero or out-of-range component is a classic forgery.
-	if R.IsZero() || 0 <= R.Cmp(N) {
+	if w.r.IsZero() || 0 <= w.r.Cmp(&cv.n) {
 		return false
 	}
-	if S.IsZero() || 0 <= S.Cmp(N) {
+	if w.s.IsZero() || 0 <= w.s.Cmp(&cv.n) {
 		return false
 	}
 
 	// e is the leftmost bits of the hash (SEC1 section 4.1.4). Both orders
-	// are a whole number of bytes.
-	eb := make([]byte, nb)
+	// are a whole number of bytes, and a shorter hash has the same value.
 	if nb <= len(hash) {
-		copy(eb, hash[:nb])
+		w.e.SetBE(hash[:nb])
 	} else {
-		copy(eb[nb-len(hash):], hash)
+		w.e.SetBE(hash)
 	}
-	e, err := bignum.FromBytes(eb) // same "can't fail" width as qx/qy above
-	if err != nil {
-		return false
-	}
-	if 0 <= e.Cmp(N) {
-		e = bignum.Sub(e, N)
+	if 0 <= w.e.Cmp(&cv.n) {
+		w.e.SubFrom(&cv.n)
 	}
 
 	// w = s^-1, u1 = e*w, u2 = r*w, all mod n. s is invertible, as n is
 	// prime.
-	w, err := bignum.ModInverse(S, N)
-	if err != nil {
-		return false
-	}
-	nCtx := &cv.nCtx
-	wMont := nCtx.ToMont(w)
-	u1 := nCtx.FromMont(nCtx.MulMod(nCtx.ToMont(e), wMont))
-	u2 := nCtx.FromMont(nCtx.MulMod(nCtx.ToMont(R), wMont))
+	fn := &w.fn
+	fn.ToMont(&w.sInv, &w.s)
+	fn.Inverse(&w.sInv, &w.sInv)
+	fn.ToMont(&w.u1, &w.e)
+	fn.Mul(&w.u1, &w.u1, &w.sInv)
+	fn.FromMont(&w.u1, &w.u1)
+	fn.ToMont(&w.u2, &w.r)
+	fn.Mul(&w.u2, &w.u2, &w.sInv)
+	fn.FromMont(&w.u2, &w.u2)
 
-	g := affinePointT{x: cv.gx, y: cv.gy}
-	q := affinePointT{x: qx, y: qy}
-
-	// scalarMult returns ordinary form; pointAdd takes Montgomery form.
-	p1 := scalarMult(u1, g, P, aMont, pCtx)
-	p2 := scalarMult(u2, q, P, aMont, pCtx)
-	sumMont := pointAdd(
-		affinePointT{x: pCtx.ToMont(p1.x), y: pCtx.ToMont(p1.y), inf: p1.inf},
-		affinePointT{x: pCtx.ToMont(p2.x), y: pCtx.ToMont(p2.y), inf: p2.inf},
-		P, aMont, pCtx,
-	)
-	if sumMont.inf {
+	scalarMult(&w, &w.p1, &w.u1, &cv.g)
+	scalarMult(&w, &w.p2, &w.u2, &w.q)
+	pointAdd(&w, &w.p1, &w.p1, &w.p2)
+	if w.p1.inf {
 		return false
 	}
 
-	// Compare x mod n with r. One subtraction is enough, as p and n are
-	// close. x must be in ordinary form, as Montgomery form does not
-	// preserve order.
-	x := pCtx.FromMont(sumMont.x)
-	if 0 <= x.Cmp(N) {
-		x = bignum.Sub(x, N)
-	}
+	// Compare x mod n with r.
+	reduceX(&w, &w.t, &w.p1)
+	return w.t.Cmp(&w.r) == 0
+}
 
-	return x.Cmp(R) == 0
+// reduceX sets x to p's x-coordinate mod n. One subtraction is enough,
+// as p and n are close. x must be in ordinary form, as Montgomery form
+// does not preserve order.
+func reduceX(w *workT, x *bignum.IntT, p *affinePointT) {
+	w.fp.FromMont(x, &p.x)
+	if 0 <= x.Cmp(&w.cv.n) {
+		x.SubFrom(&w.cv.n)
+	}
 }

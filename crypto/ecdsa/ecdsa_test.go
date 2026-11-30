@@ -45,9 +45,9 @@ func TestRangeChecks(t *testing.T) {
 	nb := cv.bytes
 
 	zero := make([]byte, nb)
-	nBytes, err := cv.n.Bytes(nb)
-	if err != nil {
-		t.Fatalf("cv.n.Bytes(%d): %v", nb, err)
+	nBytes := make([]byte, nb)
+	if !cv.n.PutBE(nBytes) {
+		t.Fatalf("cv.n does not fit in %d bytes", nb)
 	}
 
 	cases := []struct {
@@ -197,17 +197,11 @@ func TestDERStyleSignature(t *testing.T) {
 // Montgomery form before it is compared.
 func TestFieldCoordinateReducedModOrder(t *testing.T) {
 	for _, cv := range []*curveParamsT{curveP256, curveP384} {
-		pBytes, err := cv.p.Bytes(cv.bytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		nBytes, err := cv.n.Bytes(cv.bytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		bBytes, err := cv.b.Bytes(cv.bytes)
-		if err != nil {
-			t.Fatal(err)
+		pBytes := make([]byte, cv.bytes)
+		nBytes := make([]byte, cv.bytes)
+		bBytes := make([]byte, cv.bytes)
+		if !cv.p.PutBE(pBytes) || !cv.n.PutBE(nBytes) || !cv.b.PutBE(bBytes) {
+			t.Fatalf("%d-byte curve: parameters do not fit", cv.bytes)
 		}
 		p := new(big.Int).SetBytes(pBytes)
 		n := new(big.Int).SetBytes(nBytes)
@@ -235,35 +229,35 @@ func TestFieldCoordinateReducedModOrder(t *testing.T) {
 			t.Fatalf("%d-byte curve: constructed x out of range: %v", cv.bytes, x)
 		}
 
-		xInt, err := bignum.FromBytes(x.Bytes())
-		if err != nil {
-			t.Fatal(err)
-		}
-		yInt, err := bignum.FromBytes(y.Bytes())
-		if err != nil {
-			t.Fatal(err)
+		var xInt, yInt bignum.IntT
+		if !xInt.SetBE(x.Bytes()) || !yInt.SetBE(y.Bytes()) {
+			t.Fatal("constructed point does not fit")
 		}
 
 		// Adding infinity just passes p1 through.
-		p1 := affinePointT{x: cv.pCtx.ToMont(xInt), y: cv.pCtx.ToMont(yInt)}
-		sumMont := pointAdd(p1, affinePointT{inf: true}, cv.p, cv.aMont, &cv.pCtx)
-		if sumMont.inf {
+		var w workT
+		w.init(cv)
+		var p1, inf, sum affinePointT
+		w.fp.ToMont(&p1.x, &xInt)
+		w.fp.ToMont(&p1.y, &yInt)
+		inf.inf = true
+		pointAdd(&w, &sum, &p1, &inf)
+		if sum.inf {
 			t.Fatalf("%d-byte curve: expected a real point back, got infinity", cv.bytes)
 		}
 
-		gotX := cv.pCtx.FromMont(sumMont.x)
-		if gotX.Cmp(xInt) != 0 {
+		var gotX bignum.IntT
+		w.fp.FromMont(&gotX, &sum.x)
+		if gotX.Cmp(&xInt) != 0 {
 			t.Fatalf("%d-byte curve: FromMont(sum.x) = %v, want the constructed x", cv.bytes, gotX)
 		}
 
-		// As in Verify.
-		reduced := gotX
-		if 0 <= reduced.Cmp(cv.n) {
-			reduced = bignum.Sub(reduced, cv.n)
-		}
-		reducedBytes, err := reduced.Bytes(cv.bytes)
-		if err != nil {
-			t.Fatal(err)
+		// Verify's reduction.
+		var reduced bignum.IntT
+		reduceX(&w, &reduced, &sum)
+		reducedBytes := make([]byte, cv.bytes)
+		if !reduced.PutBE(reducedBytes) {
+			t.Fatal("reduced x does not fit")
 		}
 		gotReduced := new(big.Int).SetBytes(reducedBytes)
 		wantReduced := new(big.Int).Sub(x, n)

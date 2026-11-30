@@ -1,7 +1,7 @@
 // General-purpose arithmetic for curve25519, ecdsa and ed25519. Like
 // the rest of the package it is division-free and not constant time.
 
-package bignum
+package ref
 
 // FromUint64 makes an IntT from a small constant.
 func FromUint64(v uint64) IntT {

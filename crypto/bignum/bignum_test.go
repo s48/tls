@@ -4,377 +4,316 @@ import (
 	"math/big"
 	"math/rand"
 	"testing"
+
+	"tls13/crypto/bignum/internal/ref"
 )
 
-func bigToInt(t testing.TB, x *big.Int) IntT {
-	b := x.Bytes()
-	if len(b) == 0 {
-		b = []byte{0}
-	}
-	v, err := FromBytes(b)
-	if err != nil {
-		t.Fatalf("FromBytes(%v): %v", x, err)
-	}
-	return v
+// The moduli the curve packages use, as big-endian hex.
+var testModuli = []string{
+	"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed",                                 // 2^255-19
+	"1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed",                                 // Ed25519's L
+	"ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",                                 // P-256 p
+	"ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",                                 // P-256 n
+	"fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff", // P-384 p
+	"ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973", // P-384 n
 }
 
-func intToBig(a IntT) *big.Int {
-	b, err := a.Bytes((a.Bits() + 7) / 8)
+func fromBig(t *testing.T, x *big.Int) IntT {
+	var z IntT
+	if !z.SetBE(x.Bytes()) {
+		t.Fatalf("%v does not fit", x)
+	}
+	return z
+}
+
+func toBig(a *IntT) *big.Int {
+	b := make([]byte, MaxLimbs*4)
+	a.PutBE(b)
+	return new(big.Int).SetBytes(b)
+}
+
+func toRef(t *testing.T, a *IntT) ref.IntT {
+	r, err := ref.FromBytes(toBig(a).Bytes())
 	if err != nil {
-		// Bits()==0 => 0-byte encode is fine; handle explicitly.
-		return new(big.Int)
+		t.Fatal(err)
+	}
+	return r
+}
+
+func fromRef(t *testing.T, r ref.IntT) *big.Int {
+	b, err := r.Bytes(MaxLimbs * 4)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return new(big.Int).SetBytes(b)
 }
 
-// oddRandomBig returns a random odd integer with exactly `bits` bits,
-// or at most that many if normalise is false.
-func oddRandomBig(rng *rand.Rand, bits int, normalise bool) *big.Int {
-	n := new(big.Int).Rand(rng, new(big.Int).Lsh(big.NewInt(1), uint(bits)))
-	n.SetBit(n, 0, 1) // odd
-	if normalise {
-		n.SetBit(n, bits-1, 1) // top bit set
+func modulus(t *testing.T, s string) *big.Int {
+	m, ok := new(big.Int).SetString(s, 16)
+	if !ok {
+		t.Fatalf("bad modulus %s", s)
 	}
-	if n.Sign() == 0 {
-		n.SetInt64(1)
-	}
-	return n
+	return m
 }
 
-func TestModExpCrossCheck(t *testing.T) {
+// Values below m, including the edges.
+func samples(m *big.Int, rng *rand.Rand) []*big.Int {
+	values := []*big.Int{
+		big.NewInt(0), big.NewInt(1), big.NewInt(2),
+		new(big.Int).Sub(m, big.NewInt(1)),
+		new(big.Int).Sub(m, big.NewInt(2)),
+		new(big.Int).Rsh(m, 1),
+	}
+	for range 20 {
+		values = append(values, new(big.Int).Rand(rng, m))
+	}
+	return values
+}
+
+// Checks the field operations, in Montgomery form, against math/big
+// and the original package, with each way that the destination can be
+// an input.
+func TestFieldOperations(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
+	for _, ms := range testModuli {
+		m := modulus(t, ms)
+		mInt := fromBig(t, m)
+		ctx := NewMontCtx(&mInt)
+		refM := toRef(t, &mInt)
+		refCtx := ref.MustMontCtx(refM)
+		var f FieldT
+		f.Init(ctx)
+		if toBig(f.Modulus()).Cmp(m) != 0 {
+			t.Fatalf("Modulus() is not %x", m)
+		}
+		values := samples(m, rng)
+		for i, x := range values {
+			y := values[(i*7+3)%len(values)]
+			xInt, yInt := fromBig(t, x), fromBig(t, y)
+			var xm, ym IntT
+			f.ToMont(&xm, &xInt)
+			f.ToMont(&ym, &yInt)
 
-	widths := []int{64, 128, 256, 512, 1024, 2048, 3072, 4096}
-	for _, bits := range widths {
-		for trial := 0; trial < 5; trial++ {
-			m := oddRandomBig(rng, bits, true)
-			base := new(big.Int).Rand(rng, m)
-			exp := big.NewInt(65537)
-
-			want := new(big.Int).Exp(base, exp, m)
-
-			bBase := bigToInt(t, base)
-			bExp := bigToInt(t, exp)
-			bMod := bigToInt(t, m)
-
-			got, err := ModExp(bBase, bExp, bMod)
-			if err != nil {
-				t.Fatalf("bits=%d trial=%d: ModExp error: %v", bits, trial, err)
+			// Montgomery form round trip.
+			var back IntT
+			f.FromMont(&back, &xm)
+			if toBig(&back).Cmp(x) != 0 {
+				t.Fatalf("FromMont(ToMont(%x)) = %x mod %x", x, toBig(&back), m)
 			}
-			gotBig := intToBig(got)
-			if gotBig.Cmp(want) != 0 {
-				t.Fatalf("bits=%d trial=%d: ModExp(%v,%v,%v) = %v, want %v",
-					bits, trial, base, exp, m, gotBig, want)
+
+			check := func(name string, got *IntT, want *big.Int) {
+				t.Helper()
+				var g IntT
+				f.FromMont(&g, got)
+				if toBig(&g).Cmp(want) != 0 {
+					t.Fatalf("%s(%x, %x) = %x, want %x mod %x", name, x, y, toBig(&g), want, m)
+				}
+			}
+			mul := new(big.Int).Mod(new(big.Int).Mul(x, y), m)
+			add := new(big.Int).Mod(new(big.Int).Add(x, y), m)
+			sub := new(big.Int).Mod(new(big.Int).Sub(x, y), m)
+			square := new(big.Int).Mod(new(big.Int).Mul(x, x), m)
+
+			var z IntT
+			f.Mul(&z, &xm, &ym)
+			check("Mul", &z, mul)
+			f.Add(&z, &xm, &ym)
+			check("Add", &z, add)
+			f.Sub(&z, &xm, &ym)
+			check("Sub", &z, sub)
+
+			// The destination as the first input, the second, and both.
+			z = xm
+			f.Mul(&z, &z, &ym)
+			check("Mul z=a", &z, mul)
+			z = ym
+			f.Mul(&z, &xm, &z)
+			check("Mul z=b", &z, mul)
+			z = xm
+			f.Mul(&z, &z, &z)
+			check("Mul z=a=b", &z, square)
+			z = xm
+			f.Add(&z, &z, &ym)
+			check("Add z=a", &z, add)
+			z = ym
+			f.Add(&z, &xm, &z)
+			check("Add z=b", &z, add)
+			z = xm
+			f.Sub(&z, &z, &ym)
+			check("Sub z=a", &z, sub)
+			z = ym
+			f.Sub(&z, &xm, &z)
+			check("Sub z=b", &z, sub)
+
+			// The same results from the original package.
+			refX, refY := toRef(t, &xInt), toRef(t, &yInt)
+			if fromRef(t, refCtx.FromMont(refCtx.MulMod(refCtx.ToMont(refX), refCtx.ToMont(refY)))).Cmp(mul) != 0 {
+				t.Fatalf("ref MulMod disagrees for %x, %x mod %x", x, y, m)
+			}
+			if fromRef(t, ref.ModAdd(refX, refY, refM)).Cmp(add) != 0 {
+				t.Fatalf("ref ModAdd disagrees for %x, %x mod %x", x, y, m)
+			}
+			if fromRef(t, ref.ModSub(refX, refY, refM)).Cmp(sub) != 0 {
+				t.Fatalf("ref ModSub disagrees for %x, %x mod %x", x, y, m)
+			}
+
+			// Exp, with y as the exponent, and Inverse.
+			f.Exp(&z, &xm, &yInt)
+			check("Exp", &z, new(big.Int).Exp(x, y, m))
+			z = xm
+			f.Exp(&z, &z, &yInt)
+			check("Exp z=a", &z, new(big.Int).Exp(x, y, m))
+			if x.Sign() != 0 {
+				inv := new(big.Int).ModInverse(x, m)
+				f.Inverse(&z, &xm)
+				check("Inverse", &z, inv)
+				refInv, err := ref.ModInverse(refX, refM)
+				if err != nil || fromRef(t, refInv).Cmp(inv) != 0 {
+					t.Fatalf("ref ModInverse disagrees for %x mod %x", x, m)
+				}
 			}
 		}
 	}
 }
 
-func TestModExpCrossCheckRandomExponent(t *testing.T) {
+func TestToMontWide(t *testing.T) {
+	// ToMont accepts any value with no more limbs than the modulus, as
+	// Ed25519 does with its clamped scalar, which may exceed L.
+	m := modulus(t, testModuli[1])
+	mInt := fromBig(t, m)
+	var f FieldT
+	f.Init(NewMontCtx(&mInt))
+	x := new(big.Int).Lsh(big.NewInt(1), 255)
+	x.Sub(x, big.NewInt(12345))
+	xInt := fromBig(t, x)
+	var z IntT
+	f.ToMont(&z, &xInt)
+	f.FromMont(&z, &z)
+	want := new(big.Int).Mod(x, m)
+	if toBig(&z).Cmp(want) != 0 {
+		t.Fatalf("FromMont(ToMont(%x)) = %x, want %x", x, toBig(&z), want)
+	}
+}
+
+func TestModReduce(t *testing.T) {
 	rng := rand.New(rand.NewSource(2))
-
-	for trial := 0; trial < 10; trial++ {
-		bits := 256 + rng.Intn(1024)
-		m := oddRandomBig(rng, bits, true)
-		base := new(big.Int).Rand(rng, m)
-		exp := new(big.Int).Rand(rng, m)
-
-		want := new(big.Int).Exp(base, exp, m)
-
-		got, err := ModExp(bigToInt(t, base), bigToInt(t, exp), bigToInt(t, m))
-		if err != nil {
-			t.Fatalf("trial=%d: ModExp error: %v", trial, err)
-		}
-		if intToBig(got).Cmp(want) != 0 {
-			t.Fatalf("trial=%d: ModExp(%v,%v,%v) = %v, want %v",
-				trial, base, exp, m, intToBig(got), want)
+	for _, ms := range testModuli {
+		m := modulus(t, ms)
+		mInt := fromBig(t, m)
+		for _, bits := range []int{0, 1, 100, 256, 384, 512, MaxBits} {
+			x := new(big.Int).Rand(rng, new(big.Int).Lsh(big.NewInt(1), uint(bits)))
+			xInt := fromBig(t, x)
+			var z IntT
+			ModReduce(&z, &xInt, &mInt)
+			want := new(big.Int).Mod(x, m)
+			if toBig(&z).Cmp(want) != 0 {
+				t.Fatalf("ModReduce(%x, %x) = %x, want %x", x, m, toBig(&z), want)
+			}
+			if bits <= MaxBits/2 {
+				got := fromRef(t, ref.Mod(toRef(t, &xInt), toRef(t, &mInt)))
+				if got.Cmp(want) != 0 {
+					t.Fatalf("ref Mod disagrees for %x mod %x", x, m)
+				}
+			}
 		}
 	}
 }
 
-// A modulus without its top limb's top bit set must not take
-// montSetup's R - m shortcut.
-func TestModExpUnnormalisedModulus(t *testing.T) {
-	cases := []struct {
-		mod, base, exp int64
-		want           int64
-	}{
-		// 497 = 7 * 71.
-		{497, 3, 5, 3 * 3 * 3 * 3 * 3 % 497}, // 3^5 mod 497
-		{497, 10, 13, 0},                     // filled in below
-		{3, 2, 10, 0},                        // tiny modulus
-		{1, 0, 0, 0},                         // modulus of 1
-	}
-	cases[1].want = int64(new(big.Int).Exp(big.NewInt(10), big.NewInt(13), big.NewInt(497)).Int64())
-	cases[2].want = int64(new(big.Int).Exp(big.NewInt(2), big.NewInt(10), big.NewInt(3)).Int64())
-	cases[0].want = int64(new(big.Int).Exp(big.NewInt(3), big.NewInt(5), big.NewInt(497)).Int64())
-
-	for _, c := range cases {
-		base, _ := FromBytes(big.NewInt(c.base).Bytes())
-		exp, _ := FromBytes(big.NewInt(c.exp).Bytes())
-		mod, _ := FromBytes(big.NewInt(c.mod).Bytes())
-		if len(big.NewInt(c.base).Bytes()) == 0 {
-			base, _ = FromBytes([]byte{0})
-		}
-		if len(big.NewInt(c.mod).Bytes()) == 0 {
-			mod, _ = FromBytes([]byte{0})
-		}
-
-		got, err := ModExp(base, exp, mod)
-		if c.mod == 1 {
-			// Anything mod 1 is 0; degenerate but harmless.
-			if err != nil {
-				t.Fatalf("mod=1: unexpected error: %v", err)
-			}
-			if got.Bits() != 0 {
-				t.Fatalf("mod=1: got %v, want 0", intToBig(got))
-			}
-			continue
-		}
-		if err != nil {
-			t.Fatalf("mod=%d base=%d exp=%d: unexpected error: %v", c.mod, c.base, c.exp, err)
-		}
-		if intToBig(got).Int64() != c.want {
-			t.Fatalf("mod=%d base=%d exp=%d: got %v, want %d",
-				c.mod, c.base, c.exp, intToBig(got), c.want)
-		}
-	}
-}
-
-// The same, with a modulus much wider than one limb.
-func TestModExpUnnormalisedWideModulus(t *testing.T) {
-	m := new(big.Int).Lsh(big.NewInt(1), 2000)
-	m.Add(m, big.NewInt(1)) // 2^2000 + 1, odd, unnormalised (bits=2001, not a multiple of 32)
-
+func TestBytes(t *testing.T) {
 	rng := rand.New(rand.NewSource(3))
-	base := new(big.Int).Rand(rng, m)
-	exp := big.NewInt(65537)
-
-	want := new(big.Int).Exp(base, exp, m)
-
-	got, err := ModExp(bigToInt(t, base), bigToInt(t, exp), bigToInt(t, m))
-	if err != nil {
-		t.Fatalf("ModExp error: %v", err)
-	}
-	if intToBig(got).Cmp(want) != 0 {
-		t.Fatalf("ModExp with 2^2000+1 modulus: got %v, want %v", intToBig(got), want)
-	}
-}
-
-func TestModExpRefusesBaseAtOrAboveModulus(t *testing.T) {
-	m, _ := FromBytes(big.NewInt(497).Bytes())
-	exp, _ := FromBytes(big.NewInt(65537).Bytes())
-
-	for _, baseVal := range []int64{497, 498, 0xffffffff} {
-		base, _ := FromBytes(big.NewInt(baseVal).Bytes())
-		_, err := ModExp(base, exp, m)
-		if err == nil {
-			t.Fatalf("base=%d >= modulus=497: expected error, got none", baseVal)
+	for _, n := range []int{0, 1, 3, 31, 32, 48, 64, MaxLimbs * 4} {
+		b := make([]byte, n)
+		rng.Read(b)
+		x := new(big.Int).SetBytes(b)
+		var a IntT
+		if !a.SetBE(b) {
+			t.Fatalf("SetBE of %d bytes failed", n)
 		}
-	}
-
-	// A base below the modulus but with as many limbs must be accepted.
-	base, _ := FromBytes(big.NewInt(496).Bytes())
-	_, err := ModExp(base, exp, m)
-	if err != nil {
-		t.Fatalf("base=496 < modulus=497: unexpected error: %v", err)
-	}
-}
-
-func TestModExpRefusesEvenModulus(t *testing.T) {
-	m, _ := FromBytes(big.NewInt(498).Bytes())
-	base, _ := FromBytes(big.NewInt(3).Bytes())
-	exp, _ := FromBytes(big.NewInt(5).Bytes())
-	_, err := ModExp(base, exp, m)
-	if err == nil {
-		t.Fatal("even modulus: expected error, got none")
-	}
-}
-
-func TestFromBytesTrimsLeadingZeros(t *testing.T) {
-	a, err := FromBytes([]byte{0, 0, 1, 2, 3})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := a.Bytes(3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []byte{1, 2, 3}
-	if string(got) != string(want) {
-		t.Fatalf("got %v, want %v", got, want)
-	}
-}
-
-func TestBytesPadsAndRejectsTooShort(t *testing.T) {
-	a, _ := FromBytes([]byte{1, 2, 3})
-	got, err := a.Bytes(5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []byte{0, 0, 1, 2, 3}
-	if string(got) != string(want) {
-		t.Fatalf("got %v, want %v", got, want)
-	}
-	_, err = a.Bytes(2)
-	if err == nil {
-		t.Fatal("expected error padding to a length shorter than the value")
-	}
-}
-
-func TestCmp(t *testing.T) {
-	a, _ := FromBytes([]byte{1, 0})
-	b, _ := FromBytes([]byte{0, 0xff})
-	if a.Cmp(b) <= 0 {
-		t.Fatalf("expected 0x0100 > 0x00ff")
-	}
-	if 0 <= b.Cmp(a) {
-		t.Fatalf("expected 0x00ff < 0x0100")
-	}
-	c, _ := FromBytes([]byte{1, 0})
-	if a.Cmp(c) != 0 {
-		t.Fatalf("expected equal values to compare equal")
-	}
-}
-
-// montTestModuli are the primes the elliptic-curve packages use, copied
-// so as not to import them.
-var montTestModuli = []struct {
-	name string
-	m    IntT
-}{
-	{"p25519", FromLimbs([]uint32{
-		0xFFFFFFED, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF,
-		0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0x7FFFFFFF,
-	})},
-	{"ed25519 scalarL", FromLimbs([]uint32{
-		0x5CF5D3ED, 0x5812631A, 0xA2F79CD6, 0x14DEF9DE,
-		0x00000000, 0x00000000, 0x00000000, 0x10000000,
-	})},
-	{"p256P", FromLimbs([]uint32{
-		0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0x00000000,
-		0x00000000, 0x00000000, 0x00000001, 0xFFFFFFFF,
-	})},
-	{"p256N", FromLimbs([]uint32{
-		0xFC632551, 0xF3B9CAC2, 0xA7179E84, 0xBCE6FAAD,
-		0xFFFFFFFF, 0xFFFFFFFF, 0x00000000, 0xFFFFFFFF,
-	})},
-	{"p384P", FromLimbs([]uint32{
-		0xFFFFFFFF, 0x00000000, 0x00000000, 0xFFFFFFFF,
-		0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF,
-		0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF,
-	})},
-	{"p384N", FromLimbs([]uint32{
-		0xCCC52973, 0xECEC196A, 0x48B0A77A, 0x581A0DB2,
-		0xF4372DDF, 0xC7634D81, 0xFFFFFFFF, 0xFFFFFFFF,
-		0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF,
-	})},
-}
-
-// TestMontCtxRoundTrip checks FromMont(ToMont(a)) == a, also for odd
-// moduli that are not prime.
-func TestMontCtxRoundTrip(t *testing.T) {
-	rng := rand.New(rand.NewSource(10))
-
-	test := func(name string, m IntT) {
-		ctx, err := NewMontCtx(m)
-		if err != nil {
-			t.Fatalf("%s: NewMontCtx: %v", name, err)
+		if toBig(&a).Cmp(x) != 0 {
+			t.Fatalf("SetBE(%x) = %x", b, toBig(&a))
 		}
-		mBig := intToBig(m)
-		for trial := 0; trial < 50; trial++ {
-			aBig := new(big.Int).Rand(rng, mBig)
-			a := bigToInt(t, aBig)
-
-			got := ctx.FromMont(ctx.ToMont(a))
-			if got.Cmp(a) != 0 {
-				t.Fatalf("%s trial=%d: FromMont(ToMont(%v)) = %v, want %v",
-					name, trial, aBig, intToBig(got), aBig)
+		le := make([]byte, n)
+		for i := range b {
+			le[n-1-i] = b[i]
+		}
+		var c IntT
+		if !c.SetLE(le) || c.Cmp(&a) != 0 {
+			t.Fatalf("SetLE disagrees with SetBE for %x", b)
+		}
+		be := make([]byte, n)
+		if !a.PutBE(be) || string(be) != string(b) {
+			t.Fatalf("PutBE(%x) = %x", b, be)
+		}
+		le2 := make([]byte, n)
+		if !a.PutLE(le2) || string(le2) != string(le) {
+			t.Fatalf("PutLE(%x) = %x", b, le2)
+		}
+		if a.Bits() != x.BitLen() {
+			t.Fatalf("Bits(%x) = %d, want %d", x, a.Bits(), x.BitLen())
+		}
+		for i := range a.Bits() + 2 {
+			if a.Bit(i) != uint32(x.Bit(i)) {
+				t.Fatalf("Bit(%x, %d) = %d", x, i, a.Bit(i))
 			}
 		}
 	}
-
-	for _, c := range montTestModuli {
-		test(c.name, c.m)
+	var a IntT
+	if a.SetBE(make([]byte, MaxLimbs*4+1)) || a.SetLE(make([]byte, MaxLimbs*4+1)) {
+		t.Fatal("too many bytes were accepted")
 	}
-	for _, bits := range []int{64, 255, 384, 1024} {
-		test("random odd", bigToInt(t, oddRandomBig(rng, bits, true)))
+	a.SetUint64(0x1234)
+	if a.PutBE(make([]byte, 1)) || a.PutLE(make([]byte, 1)) {
+		t.Fatal("a value too wide for its bytes was written")
 	}
 }
 
-// TestMontCtxMulMod cross-checks MulMod against math/big.
-func TestMontCtxMulMod(t *testing.T) {
-	rng := rand.New(rand.NewSource(11))
-
-	test := func(name string, m IntT) {
-		ctx, err := NewMontCtx(m)
-		if err != nil {
-			t.Fatalf("%s: NewMontCtx: %v", name, err)
+func TestCmpSubFrom(t *testing.T) {
+	rng := rand.New(rand.NewSource(4))
+	limit := new(big.Int).Lsh(big.NewInt(1), MaxBits)
+	for range 200 {
+		x := new(big.Int).Rand(rng, limit)
+		y := new(big.Int).Rand(rng, new(big.Int).Lsh(big.NewInt(1), uint(rng.Intn(MaxBits+1))))
+		xInt, yInt := fromBig(t, x), fromBig(t, y)
+		if xInt.Cmp(&yInt) != x.Cmp(y) {
+			t.Fatalf("Cmp(%x, %x) = %d", x, y, xInt.Cmp(&yInt))
 		}
-		mBig := intToBig(m)
-		for trial := 0; trial < 50; trial++ {
-			aBig := new(big.Int).Rand(rng, mBig)
-			bBig := new(big.Int).Rand(rng, mBig)
-			want := new(big.Int).Mod(new(big.Int).Mul(aBig, bBig), mBig)
-
-			a := bigToInt(t, aBig)
-			b := bigToInt(t, bBig)
-			gotMont := ctx.MulMod(ctx.ToMont(a), ctx.ToMont(b))
-			got := ctx.FromMont(gotMont)
-
-			if intToBig(got).Cmp(want) != 0 {
-				t.Fatalf("%s trial=%d: MulMod(%v,%v) mod %v = %v, want %v",
-					name, trial, aBig, bBig, mBig, intToBig(got), want)
+		if 0 <= x.Cmp(y) {
+			xInt.SubFrom(&yInt)
+			if toBig(&xInt).Cmp(new(big.Int).Sub(x, y)) != 0 {
+				t.Fatalf("SubFrom(%x, %x) = %x", x, y, toBig(&xInt))
 			}
 		}
 	}
+}
 
-	for _, c := range montTestModuli {
-		test(c.name, c.m)
+func TestCSwap(t *testing.T) {
+	m := modulus(t, testModuli[0])
+	mInt := fromBig(t, m)
+	var f FieldT
+	f.Init(NewMontCtx(&mInt))
+	a := fromBig(t, big.NewInt(5))
+	b := fromBig(t, new(big.Int).Sub(m, big.NewInt(1)))
+	f.CSwap(0, &a, &b)
+	if toBig(&a).Int64() != 5 {
+		t.Fatal("CSwap(0) swapped")
 	}
-	for _, bits := range []int{64, 255, 384, 1024} {
-		test("random odd", bigToInt(t, oddRandomBig(rng, bits, true)))
+	f.CSwap(1, &a, &b)
+	if toBig(&b).Int64() != 5 || toBig(&a).Cmp(new(big.Int).Sub(m, big.NewInt(1))) != 0 {
+		t.Fatal("CSwap(1) did not swap")
 	}
 }
 
-func TestMustMontCtxPanicsOnEvenModulus(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatal("expected MustMontCtx to panic on an even modulus")
-		}
-	}()
-	MustMontCtx(FromUint64(4))
-}
-
-// These compare bit-at-a-time MulMod with MontCtx.MulMod.
-func BenchmarkMulModOld(b *testing.B) {
-	m := montTestModuli[0].m // p25519
-	rng := rand.New(rand.NewSource(20))
-	mBig := intToBig(m)
-	x := bigToInt(b, new(big.Int).Rand(rng, mBig))
-	y := bigToInt(b, new(big.Int).Rand(rng, mBig))
-
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		MulMod(x, y, m)
-	}
-}
-
-func BenchmarkMulModMont(b *testing.B) {
-	m := montTestModuli[0].m // p25519
-	rng := rand.New(rand.NewSource(20))
-	mBig := intToBig(m)
-	x := bigToInt(b, new(big.Int).Rand(rng, mBig))
-	y := bigToInt(b, new(big.Int).Rand(rng, mBig))
-
-	ctx, err := NewMontCtx(m)
-	if err != nil {
-		b.Fatal(err)
-	}
-	xMont, yMont := ctx.ToMont(x), ctx.ToMont(y)
-
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		ctx.MulMod(xMont, yMont)
+func TestNewMontCtxRejects(t *testing.T) {
+	for _, m := range []uint64{0, 1, 4} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("NewMontCtx(%d) did not panic", m)
+				}
+			}()
+			var mInt IntT
+			mInt.SetUint64(m)
+			NewMontCtx(&mInt)
+		}()
 	}
 }

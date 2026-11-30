@@ -1,4 +1,4 @@
-package bignum
+package ref
 
 import (
 	"crypto/rand"

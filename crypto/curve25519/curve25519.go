@@ -14,11 +14,24 @@ var p25519 = bignum.FromLimbs([]uint32{
 	0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0x7FFFFFFF,
 })
 
-// p25519Ctx is for fast multiplication mod p25519.
-var p25519Ctx = bignum.MustMontCtx(p25519)
+var p25519Ctx = bignum.NewMontCtx(&p25519)
 
-var a24 = bignum.FromUint64(121665)
-var a24Mont = p25519Ctx.ToMont(a24)
+// a24Mont is (A-2)/4 = 121665, in Montgomery form.
+var a24Mont = func() bignum.IntT {
+	var f bignum.FieldT
+	f.Init(p25519Ctx)
+	var a bignum.IntT
+	a.SetUint64(121665)
+	f.ToMont(&a, &a)
+	return a
+}()
+
+// ladderT is the workspace for one X25519: the field's scratch space
+// and the ladder's values, all in Montgomery form.
+type ladderT struct {
+	f                                                 bignum.FieldT
+	x1, x2, z2, x3, z3, a, aa, b, bb, e, c, d, da, cb bignum.IntT
+}
 
 // trimScalar clamps a scalar (RFC 7748 section 5).
 func trimScalar(in [32]byte) [32]byte {
@@ -29,90 +42,62 @@ func trimScalar(in [32]byte) [32]byte {
 	return out
 }
 
-func scalarBit(s []byte, i int) int32 {
-	return int32((s[i>>3] >> uint(i&7)) & 1)
-}
-
-// decodeU decodes a little-endian u-coordinate, ignoring the top bit
-// (RFC 7748 section 5).
-func decodeU(b [32]byte) bignum.IntT {
-	b[31] &= 0x7F
-	be := make([]byte, 32)
-	for i := range b {
-		be[31-i] = b[i]
-	}
-	// Can't fail: 32 bytes is well under MaxBits.
-	v, _ := bignum.FromBytes(be)
-	return v
-}
-
-func encodeU(v bignum.IntT) [32]byte {
-	// Can't fail: every field element is below 2^255.
-	be, _ := v.Bytes(32)
-	var out [32]byte
-	for i, c := range be {
-		out[len(be)-1-i] = c
-	}
-	return out
-}
-
-func cswap(flag int, a, b bignum.IntT) (bignum.IntT, bignum.IntT) {
-	if flag == 1 {
-		return b, a
-	}
-	return a, b
-}
-
-// addMod and subMod work on ordinary or Montgomery form; mulMod needs
-// Montgomery form.
-func addMod(a, b bignum.IntT) bignum.IntT { return bignum.ModAdd(a, b, p25519) }
-func subMod(a, b bignum.IntT) bignum.IntT { return bignum.ModSub(a, b, p25519) }
-func mulMod(a, b bignum.IntT) bignum.IntT { return p25519Ctx.MulMod(a, b) }
-
 // X25519 computes the shared secret for a raw 32-byte scalar, which it
 // clamps, and the peer's public point (RFC 7748 section 5). The ladder
-// runs in Montgomery form.
-func X25519(scalar, pointT [32]byte) [32]byte {
+// runs in Montgomery form, in a workspace of its own.
+func X25519(scalar, point [32]byte) [32]byte {
+	var w ladderT
+	f := &w.f
+	f.Init(p25519Ctx)
 	k := trimScalar(scalar)
-	x1 := decodeU(pointT)
-	x1Mont := p25519Ctx.ToMont(x1)
-	oneMont := p25519Ctx.ToMont(bignum.FromUint64(1))
 
-	x2 := oneMont
-	z2 := bignum.FromUint64(0)
-	x3 := x1Mont
-	z3 := oneMont
+	// The u-coordinate is little-endian, and its top bit is ignored.
+	point[31] &= 0x7F
+	w.x1.SetLE(point[:]) // can't fail: 32 bytes is well under MaxBits
+	f.ToMont(&w.x1, &w.x1)
+	w.x2.SetUint64(1)
+	f.ToMont(&w.x2, &w.x2)
+	w.z2.SetUint64(0)
+	w.x3.Set(&w.x1)
+	w.z3.Set(&w.x2)
 	swap := 0
 
 	for t := 254; 0 <= t; t-- {
-		kt := int(scalarBit(k[:], t))
+		kt := int((k[t>>3] >> uint(t&7)) & 1)
 		swap ^= kt
-		x2, x3 = cswap(swap, x2, x3)
-		z2, z3 = cswap(swap, z2, z3)
+		f.CSwap(swap, &w.x2, &w.x3)
+		f.CSwap(swap, &w.z2, &w.z3)
 		swap = kt
 
-		a := addMod(x2, z2)
-		aa := mulMod(a, a)
-		b := subMod(x2, z2)
-		bb := mulMod(b, b)
-		e := subMod(aa, bb)
-		c := addMod(x3, z3)
-		d := subMod(x3, z3)
-		da := mulMod(d, a)
-		cb := mulMod(c, b)
-		x3 = mulMod(addMod(da, cb), addMod(da, cb))
-		z3 = mulMod(x1Mont, mulMod(subMod(da, cb), subMod(da, cb)))
-		x2 = mulMod(aa, bb)
-		z2 = mulMod(e, addMod(aa, mulMod(a24Mont, e)))
+		f.Add(&w.a, &w.x2, &w.z2)
+		f.Mul(&w.aa, &w.a, &w.a)
+		f.Sub(&w.b, &w.x2, &w.z2)
+		f.Mul(&w.bb, &w.b, &w.b)
+		f.Sub(&w.e, &w.aa, &w.bb)
+		f.Add(&w.c, &w.x3, &w.z3)
+		f.Sub(&w.d, &w.x3, &w.z3)
+		f.Mul(&w.da, &w.d, &w.a)
+		f.Mul(&w.cb, &w.c, &w.b)
+		f.Add(&w.x3, &w.da, &w.cb) // x3 = (da + cb)^2
+		f.Mul(&w.x3, &w.x3, &w.x3)
+		f.Sub(&w.z3, &w.da, &w.cb) // z3 = x1 (da - cb)^2
+		f.Mul(&w.z3, &w.z3, &w.z3)
+		f.Mul(&w.z3, &w.z3, &w.x1)
+		f.Mul(&w.x2, &w.aa, &w.bb)
+		f.Mul(&w.z2, &a24Mont, &w.e) // z2 = e (aa + a24 e)
+		f.Add(&w.z2, &w.z2, &w.aa)
+		f.Mul(&w.z2, &w.z2, &w.e)
 	}
-	x2, x3 = cswap(swap, x2, x3)
-	z2, _ = cswap(swap, z2, z3)
+	f.CSwap(swap, &w.x2, &w.x3)
+	f.CSwap(swap, &w.z2, &w.z3)
 
-	// ModInverse needs ordinary form. It can't fail, as p25519 is an odd
-	// prime.
-	zInv, _ := bignum.ModInverse(p25519Ctx.FromMont(z2), p25519)
-	x2 = mulMod(x2, p25519Ctx.ToMont(zInv))
-	return encodeU(p25519Ctx.FromMont(x2))
+	// x2/z2. The inverse can't fail, as p25519 is prime.
+	f.Inverse(&w.z2, &w.z2)
+	f.Mul(&w.x2, &w.x2, &w.z2)
+	f.FromMont(&w.x2, &w.x2)
+	var out [32]byte
+	w.x2.PutLE(out[:]) // can't fail: every field element is below 2^255
+	return out
 }
 
 // X25519PublicKey derives the public point for a raw secret key.

@@ -59,33 +59,39 @@ const (
 	P384
 )
 
-// curveParamsT holds one curve's domain parameters. aMont and bMont,
-// the curve coefficients, are in Montgomery form.
+// curveParamsT holds one curve's domain parameters. They are made once
+// and only read after that, so the contexts are shared by every
+// Verify. aMont, bMont and g are in Montgomery form.
 type curveParamsT struct {
-	bytes           int
-	p, n, b, gx, gy bignum.IntT
-	pCtx, nCtx      bignum.MontCtx
-	aMont, bMont    bignum.IntT
+	bytes        int
+	p, n, b      bignum.IntT
+	pCtx, nCtx   *bignum.MontCtxT
+	aMont, bMont bignum.IntT
+	g            affinePointT
 }
 
 func buildCurve(bytes int, p, n, b, gx, gy []uint32) *curveParamsT {
-	pInt := bignum.FromLimbs(p)
-	pCtx := bignum.MustMontCtx(pInt)
-	bInt := bignum.FromLimbs(b)
-	a := bignum.Sub(pInt, bignum.FromUint64(3)) // every NIST curve here has a == -3 mod p
-
-	return &curveParamsT{
+	cv := &curveParamsT{
 		bytes: bytes,
-		p:     pInt,
+		p:     bignum.FromLimbs(p),
 		n:     bignum.FromLimbs(n),
-		b:     bInt,
-		gx:    bignum.FromLimbs(gx),
-		gy:    bignum.FromLimbs(gy),
-		pCtx:  pCtx,
-		nCtx:  bignum.MustMontCtx(bignum.FromLimbs(n)),
-		aMont: pCtx.ToMont(a),
-		bMont: pCtx.ToMont(bInt),
+		b:     bignum.FromLimbs(b),
 	}
+	cv.pCtx = bignum.NewMontCtx(&cv.p)
+	cv.nCtx = bignum.NewMontCtx(&cv.n)
+	var f bignum.FieldT
+	f.Init(cv.pCtx)
+	// Every NIST curve here has a == -3 mod p.
+	var zero bignum.IntT
+	cv.aMont.SetUint64(3)
+	f.ToMont(&cv.aMont, &cv.aMont)
+	f.Sub(&cv.aMont, &zero, &cv.aMont)
+	f.ToMont(&cv.bMont, &cv.b)
+	gxInt := bignum.FromLimbs(gx)
+	gyInt := bignum.FromLimbs(gy)
+	f.ToMont(&cv.g.x, &gxInt)
+	f.ToMont(&cv.g.y, &gyInt)
+	return cv
 }
 
 var curveP256 = buildCurve(32, p256P, p256N, p256B, p256GX, p256GY)
