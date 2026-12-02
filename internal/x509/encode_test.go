@@ -5,7 +5,7 @@ import (
 	gostdx509 "crypto/x509"
 	"testing"
 
-	"tls13/crypto/ed25519"
+	"github.com/s48/tls/crypto/ed25519"
 )
 
 func buildTestCert(t *testing.T, host string) (*CertificateT, []byte, [32]byte) {

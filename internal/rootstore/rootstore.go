@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"sync"
 
-	"tls13/internal/x509"
+	"github.com/s48/tls/internal/x509"
 )
 
 //go:embed cacert.pem

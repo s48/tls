@@ -14,11 +14,11 @@ package tls13
 import (
 	"errors"
 
-	"tls13/crypto/ecdsa"
-	"tls13/crypto/ed25519"
-	"tls13/crypto/sha256"
-	"tls13/crypto/sha384"
-	"tls13/internal/x509"
+	"github.com/s48/tls/crypto/ecdsa"
+	"github.com/s48/tls/crypto/ed25519"
+	"github.com/s48/tls/crypto/sha256"
+	"github.com/s48/tls/crypto/sha384"
+	"github.com/s48/tls/internal/x509"
 )
 
 // MaxChain bounds how many certificates a chain may have. Real chains

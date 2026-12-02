@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	ix509 "tls13/internal/x509"
-	ourtls "tls13/tls13"
+	ix509 "github.com/s48/tls/internal/x509"
+	ourtls "github.com/s48/tls/tls13"
 )
 
 // newSelfSignedServer builds a self-signed ECDSA P-256 CA certificate

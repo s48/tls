@@ -5,7 +5,7 @@ package tls13
 import (
 	"errors"
 
-	"tls13/crypto/hmac"
+	"github.com/s48/tls/crypto/hmac"
 )
 
 // maxExpand is the longest output RFC 5869 allows.

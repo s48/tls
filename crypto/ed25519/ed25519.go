@@ -7,8 +7,8 @@
 package ed25519
 
 import (
-	"tls13/crypto/bignum"
-	"tls13/crypto/sha512"
+	"github.com/s48/tls/crypto/bignum"
+	"github.com/s48/tls/crypto/sha512"
 )
 
 // p25519 is the field prime, 2^255-19.

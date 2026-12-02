@@ -1,6 +1,6 @@
 package ecdsa
 
-import "tls13/crypto/bignum"
+import "github.com/s48/tls/crypto/bignum"
 
 // Domain parameters, as little-endian 32-bit limbs.
 

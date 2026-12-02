@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"tls13/internal/selfsigned"
-	"tls13/internal/x509"
+	"github.com/s48/tls/internal/selfsigned"
+	"github.com/s48/tls/internal/x509"
 )
 
 // load reads one certificate, made with OpenSSL, from testdata/chain.

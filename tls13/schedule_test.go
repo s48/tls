@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"testing"
 
-	"tls13/crypto/sha256"
+	"github.com/s48/tls/crypto/sha256"
 )
 
 func hexBytes(t *testing.T, s string) []byte {

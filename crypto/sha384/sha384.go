@@ -2,7 +2,7 @@
 // value, truncated to 48 bytes.
 package sha384
 
-import "tls13/crypto/sha512"
+import "github.com/s48/tls/crypto/sha512"
 
 const Size = 48
 

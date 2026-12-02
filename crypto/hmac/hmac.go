@@ -1,7 +1,7 @@
 // Package hmac implements HMAC-SHA256 (RFC 2104). Ported from zeitlos.
 package hmac
 
-import "tls13/crypto/sha256"
+import "github.com/s48/tls/crypto/sha256"
 
 const blockSize = sha256.BlockSize
 

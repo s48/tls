@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"tls13/crypto/bignum/internal/ref"
+	"github.com/s48/tls/crypto/bignum/internal/ref"
 )
 
 // The moduli the curve packages use, as big-endian hex.

@@ -4,7 +4,7 @@
 package x509
 
 import (
-	"tls13/crypto/ed25519"
+	"github.com/s48/tls/crypto/ed25519"
 )
 
 // EncodeTLV adds a tag and a minimal length to body.

@@ -6,9 +6,9 @@ package tls13
 import (
 	"errors"
 
-	"tls13/crypto/chacha20poly1305"
-	"tls13/crypto/hmac"
-	"tls13/crypto/sha256"
+	"github.com/s48/tls/crypto/chacha20poly1305"
+	"github.com/s48/tls/crypto/hmac"
+	"github.com/s48/tls/crypto/sha256"
 )
 
 var (

@@ -6,7 +6,7 @@
 // constant-time version.
 package curve25519
 
-import "tls13/crypto/bignum"
+import "github.com/s48/tls/crypto/bignum"
 
 // p25519 is 2^255-19, Curve25519's field prime.
 var p25519 = bignum.FromLimbs([]uint32{

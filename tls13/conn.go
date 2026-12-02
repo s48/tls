@@ -28,8 +28,8 @@ import (
 	"slices"
 	"strconv"
 
-	"tls13/crypto/curve25519"
-	"tls13/crypto/sha256"
+	"github.com/s48/tls/crypto/curve25519"
+	"github.com/s48/tls/crypto/sha256"
 )
 
 // TlsStatusT is a connection's coarse lifecycle state. The

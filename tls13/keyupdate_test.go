@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"tls13/internal/selfsigned"
-	"tls13/internal/x509"
+	"github.com/s48/tls/internal/selfsigned"
+	"github.com/s48/tls/internal/x509"
 )
 
 func newKeyUpdateIdentity(t *testing.T) (certDER [][]byte, seed [32]byte, leaf *x509.CertificateT) {

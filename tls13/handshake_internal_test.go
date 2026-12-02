@@ -4,7 +4,7 @@ import (
 	"crypto/rand"
 	"testing"
 
-	"tls13/crypto/sha256"
+	"github.com/s48/tls/crypto/sha256"
 )
 
 // TestHandleServerFinishedRequiresCertificateVerify checks that a valid

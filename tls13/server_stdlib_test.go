@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"tls13/internal/selfsigned"
-	ix509 "tls13/internal/x509"
+	"github.com/s48/tls/internal/selfsigned"
+	ix509 "github.com/s48/tls/internal/x509"
 )
 
 // TestServerAgainstStdlibClient checks the negotiated parameters and

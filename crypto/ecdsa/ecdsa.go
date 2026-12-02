@@ -6,7 +6,7 @@
 // public.
 package ecdsa
 
-import "tls13/crypto/bignum"
+import "github.com/s48/tls/crypto/bignum"
 
 type affinePointT struct {
 	x, y bignum.IntT

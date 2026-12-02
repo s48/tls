@@ -7,9 +7,9 @@ import (
 	"errors"
 	"strconv"
 
-	"tls13/crypto/curve25519"
-	"tls13/crypto/ed25519"
-	"tls13/internal/x509"
+	"github.com/s48/tls/crypto/curve25519"
+	"github.com/s48/tls/crypto/ed25519"
+	"github.com/s48/tls/internal/x509"
 )
 
 // processServerHandshakeMsg dispatches a handshake message received by

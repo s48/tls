@@ -10,9 +10,9 @@ import (
 	"os"
 	"time"
 
-	"tls13/internal/pemfile"
-	"tls13/internal/rootstore"
-	"tls13/tls13"
+	"github.com/s48/tls/internal/pemfile"
+	"github.com/s48/tls/internal/rootstore"
+	"github.com/s48/tls/tls13"
 )
 
 var (

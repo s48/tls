@@ -10,7 +10,7 @@ import (
 	"math/big"
 	"testing"
 
-	"tls13/crypto/bignum"
+	"github.com/s48/tls/crypto/bignum"
 )
 
 func TestNamedVectors(t *testing.T) {

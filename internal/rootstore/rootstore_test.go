@@ -3,7 +3,7 @@ package rootstore
 import (
 	"testing"
 
-	"tls13/tls13"
+	"github.com/s48/tls/tls13"
 )
 
 // Compile-time check that StoreT.Find satisfies tls13.RootFinderT.

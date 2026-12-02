@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"tls13/crypto/ed25519"
-	"tls13/crypto/sha256"
-	"tls13/internal/selfsigned"
+	"github.com/s48/tls/crypto/ed25519"
+	"github.com/s48/tls/crypto/sha256"
+	"github.com/s48/tls/internal/selfsigned"
 )
 
 func newIdentity(t *testing.T) *selfsigned.IdentityT {

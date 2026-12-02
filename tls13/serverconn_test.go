@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"tls13/internal/selfsigned"
-	ix509 "tls13/internal/x509"
-	ourtls "tls13/tls13"
+	"github.com/s48/tls/internal/selfsigned"
+	ix509 "github.com/s48/tls/internal/x509"
+	ourtls "github.com/s48/tls/tls13"
 )
 
 // newSelfSignedIdentity generates an identity for "localhost".

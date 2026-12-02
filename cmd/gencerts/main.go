@@ -23,9 +23,9 @@ import (
 	"os"
 	"time"
 
-	"tls13/crypto/ed25519"
-	"tls13/internal/pemfile"
-	"tls13/internal/x509"
+	"github.com/s48/tls/crypto/ed25519"
+	"github.com/s48/tls/internal/pemfile"
+	"github.com/s48/tls/internal/x509"
 )
 
 const outDir = "certs"
