@@ -25,8 +25,8 @@ package tls13
 import (
 	"crypto/rand"
 	"errors"
-	"fmt"
 	"slices"
+	"strconv"
 
 	"tls13/crypto/curve25519"
 	"tls13/crypto/sha256"
@@ -489,9 +489,9 @@ func (core *ConnT) processRecord(recType byte, body []byte) {
 		if !ok {
 			// Enough detail to tell a failure just after a key change from
 			// one in the middle of a stream.
-			core.abort(alertBadRecordMAC, fmt.Sprintf(
-				"tls13: record %d (%d bytes, seq %d) failed to decrypt",
-				core.nRecords, len(body), core.rx.seq))
+			core.abort(alertBadRecordMAC, "tls13: record "+strconv.Itoa(int(core.nRecords))+
+				" ("+strconv.Itoa(len(body))+" bytes, seq "+strconv.Itoa(int(core.rx.seq))+
+				") failed to decrypt")
 			return
 		}
 		recType = innerType
@@ -530,7 +530,7 @@ func (core *ConnT) processRecord(recType byte, body []byte) {
 				core.markClosed()
 				return
 			}
-			core.fail(fmt.Sprintf("tls13: peer sent alert %d", body[1]))
+			core.fail("tls13: peer sent alert " + strconv.Itoa(int(body[1])))
 		} else {
 			core.abort(alertDecodeError, "tls13: malformed alert")
 		}
@@ -555,7 +555,7 @@ func (core *ConnT) processPlaintextRecord(recType byte, body []byte) {
 	// This is fatal even for close_notify; the alert only makes for a
 	// better error message.
 	if recType == recAlert && !core.Established() && core.rx.seq == 0 && 2 <= len(body) {
-		core.fail(fmt.Sprintf("tls13: peer sent plaintext alert %d", body[1]))
+		core.fail("tls13: peer sent plaintext alert " + strconv.Itoa(int(body[1])))
 		return
 	}
 

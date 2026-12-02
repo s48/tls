@@ -5,7 +5,7 @@ package tls13
 import (
 	"crypto/rand"
 	"errors"
-	"fmt"
+	"strconv"
 
 	"tls13/crypto/curve25519"
 	"tls13/crypto/ed25519"
@@ -30,7 +30,7 @@ func (core *ConnT) processServerHandshakeMsg(body []byte) {
 		core.handleClientFinished(body)
 
 	default:
-		core.abort(alertUnexpectedMessage, fmt.Sprintf("tls13: unexpected handshake message %d", core.hsType))
+		core.abort(alertUnexpectedMessage, "tls13: unexpected handshake message "+strconv.Itoa(int(core.hsType)))
 	}
 }
 
