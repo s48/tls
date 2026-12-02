@@ -1,7 +1,3 @@
-# Reference-only copy of the original C project this is ported from;
-# not part of this repo's own history.
-/zeitlos-main/
-
 # Go build artifacts.
 /cmd/tlsclient/tlsclient
 *.o

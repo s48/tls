@@ -5,10 +5,9 @@ mandatory, and there is one cipher suite
 (TLS_CHACHA20_POLY1305_SHA256) and one group (x25519). See the package
 comment in `tls13/conn.go`.
 
-It began as a port of the embedded client at `zeitlos-main/sw/apps/web`
-(a reference copy -- read-only, gitignored, not part of this repo) but
-has since diverged. Comments should mention zeitlos only in code that
-is still a close port.
+It began as a port of the embedded client in the zeitlos project
+(`sw/apps/web`), but has since diverged. Comments should mention
+zeitlos only in code that is still a close port.
 
 Production code uses no `crypto/tls` or `crypto/*`, except
 `crypto/rand` for randomness; every primitive is its own
