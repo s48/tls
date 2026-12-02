@@ -10,7 +10,6 @@ package x509
 import (
 	"bytes"
 	"errors"
-	"fmt"
 )
 
 // Universal tags used by X.509.
@@ -177,8 +176,9 @@ type TLVT struct {
 
 // ParseTLVs parses body, the contents of a SEQUENCE or SET, into its
 // elements. It returns an error if any is malformed, or, when tags are
-// given, if they do not match (see Tags).
-func ParseTLVs(body []byte, tags ...byte) ([]TLVT, error) {
+// given, if they do not match (see Tags). tags is a slice rather than
+// variadic, as the device's compiler does not support variadic calls.
+func ParseTLVs(body []byte, tags []byte) ([]TLVT, error) {
 	var out []TLVT
 	rest := body
 	for !Done(rest) {
@@ -193,7 +193,7 @@ func ParseTLVs(body []byte, tags ...byte) ([]TLVT, error) {
 		})
 		rest = rest[hdr+length:]
 	}
-	if 0 < len(tags) && !Tags(out, tags...) {
+	if 0 < len(tags) && !Tags(out, tags) {
 		return nil, errors.New("der: unexpected element shape")
 	}
 	return out, nil
@@ -201,7 +201,7 @@ func ParseTLVs(body []byte, tags ...byte) ([]TLVT, error) {
 
 // Tags reports whether tlvs has exactly these tags, in this order.
 // TagRepeat and TagStop are special; see their definitions.
-func Tags(tlvs []TLVT, tags ...byte) bool {
+func Tags(tlvs []TLVT, tags []byte) bool {
 	tagsLen := len(tags)
 	if tagsLen == 0 {
 		return len(tlvs) == 0
@@ -214,7 +214,6 @@ func Tags(tlvs []TLVT, tags ...byte) bool {
 		}
 		limit = tagsLen - 2
 		if len(tlvs) < limit {
-			fmt.Printf("have %d tlvs, want %d+\n", len(tlvs), limit)
 			return false
 		}
 	case TagStop:
@@ -223,7 +222,6 @@ func Tags(tlvs []TLVT, tags ...byte) bool {
 		}
 	default:
 		if len(tlvs) != tagsLen {
-			fmt.Printf("have %d tlvs, want %d\n", len(tlvs), tagsLen)
 			return false
 		}
 	}
@@ -233,7 +231,6 @@ func Tags(tlvs []TLVT, tags ...byte) bool {
 			break
 		}
 		if tlv.Tag != tag {
-			fmt.Printf("lost at tag %d: have %d want %d\n", i, tlvs[i].Tag, tag)
 			return false
 		}
 	}

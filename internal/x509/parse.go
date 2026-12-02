@@ -90,12 +90,27 @@ type CertificateT struct {
 	SAN                 []byte // the GeneralNames SEQUENCE contents
 }
 
+// The tags of the fields of a v3 TBSCertificate (RFC 5280 section
+// 4.1), in order. The unique identifiers, [1] and [2], which RFC 5280
+// says conforming CAs must not generate, are not accepted.
+var tbsCertificateTags = []byte{
+	Ctx(0),      // version
+	TagInteger,  // serialNumber
+	TagSequence, // signature, the AlgorithmIdentifier
+	TagSequence, // issuer, a Name
+	TagSequence, // validity
+	TagSequence, // subject, a Name
+	TagSequence, // subjectPublicKeyInfo
+	Ctx(3),      // extensions
+	TagRepeat,   // any number of [3], including none
+}
+
 // Parse parses one DER certificate. That it parses does not make it
 // trusted, current, or for the right host.
 func Parse(data []byte) (*CertificateT, error) {
 	c := &CertificateT{}
 
-	certTLVs, err := ParseTLVs(data, TagSequence)
+	certTLVs, err := ParseTLVs(data, []byte{TagSequence})
 	if err != nil {
 		return nil, errors.New("not a DER certificate")
 	}
@@ -103,7 +118,7 @@ func Parse(data []byte) (*CertificateT, error) {
 
 	// Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm,
 	// signatureValue }
-	certParts, err := ParseTLVs(certTLVs[0].Body, TagSequence, TagSequence, TagBitString)
+	certParts, err := ParseTLVs(certTLVs[0].Body, []byte{TagSequence, TagSequence, TagBitString})
 	if err != nil {
 		return nil, errors.New("malformed certificate")
 	}
@@ -111,13 +126,13 @@ func Parse(data []byte) (*CertificateT, error) {
 
 	// The version is optional and defaults to v1, which is long obsolete.
 	// Only v3 is parsed, and it needs a version.
-	tbsFields, err := ParseTLVs(certParts[0].Body, Ctx(0), TagInteger, TagSequence, TagSequence, TagSequence, TagSequence, TagSequence, Ctx(3), TagRepeat)
+	tbsFields, err := ParseTLVs(certParts[0].Body, tbsCertificateTags)
 	if err != nil {
 		return nil, errors.New("malformed tbsCertificate")
 	}
 
 	c.Version = 0
-	verTLVs, err := ParseTLVs(tbsFields[0].Body, TagInteger)
+	verTLVs, err := ParseTLVs(tbsFields[0].Body, []byte{TagInteger})
 	if err == nil {
 		n, ok := Uint(verTLVs[0].Body)
 		if ok {
@@ -130,7 +145,7 @@ func Parse(data []byte) (*CertificateT, error) {
 	c.Serial = tbsFields[1].Body
 
 	// The inner signature algorithm, compared with the outer one below.
-	sigAlgTLVs, err := ParseTLVs(tbsFields[2].Body, TagOID, TagStop)
+	sigAlgTLVs, err := ParseTLVs(tbsFields[2].Body, []byte{TagOID, TagStop})
 	if err != nil {
 		return nil, errors.New("no inner signature algorithm")
 	}
@@ -138,7 +153,7 @@ func Parse(data []byte) (*CertificateT, error) {
 
 	c.Issuer = tbsFields[3].Whole
 
-	validityTLVs, err := ParseTLVs(tbsFields[4].Body)
+	validityTLVs, err := ParseTLVs(tbsFields[4].Body, nil)
 	if err != nil || len(validityTLVs) != 2 {
 		return nil, errors.New("no validity period")
 	}
@@ -165,7 +180,7 @@ func Parse(data []byte) (*CertificateT, error) {
 
 	// What is left is extensions.
 	for _, f := range tbsFields[7:] {
-		extTLVs, err := ParseTLVs(f.Body, TagSequence)
+		extTLVs, err := ParseTLVs(f.Body, []byte{TagSequence})
 		if err != nil {
 			return nil, errors.New("malformed extensions")
 		}
@@ -177,7 +192,7 @@ func Parse(data []byte) (*CertificateT, error) {
 	}
 
 	// The outer AlgorithmIdentifier and the signature itself.
-	sigParts, err := ParseTLVs(certParts[1].Body, TagOID, TagStop)
+	sigParts, err := ParseTLVs(certParts[1].Body, []byte{TagOID, TagStop})
 	if err != nil {
 		return nil, errors.New("no signature algorithm")
 	}
@@ -200,13 +215,13 @@ func Parse(data []byte) (*CertificateT, error) {
 // parseExtensions parses basicConstraints, keyUsage and subjectAltName.
 // An unrecognised critical extension is an error.
 func parseExtensions(c *CertificateT, exts []byte) error {
-	extTLVs, err := ParseTLVs(exts, TagSequence, TagRepeat)
+	extTLVs, err := ParseTLVs(exts, []byte{TagSequence, TagRepeat})
 	if err != nil {
 		return errors.New("malformed extension")
 	}
 
 	for _, extTLV := range extTLVs {
-		fields, err := ParseTLVs(extTLV.Body, TagOID, TagStop)
+		fields, err := ParseTLVs(extTLV.Body, []byte{TagOID, TagStop})
 		if err != nil {
 			return errors.New("extension without an OID")
 		}
@@ -226,11 +241,11 @@ func parseExtensions(c *CertificateT, exts []byte) error {
 
 		switch {
 		case OIDIs(oid, oidBasicConstraints):
-			bcSeq, err := ParseTLVs(val, TagSequence)
+			bcSeq, err := ParseTLVs(val, []byte{TagSequence})
 			if err != nil {
 				return errors.New("malformed basicConstraints")
 			}
-			bc, err := ParseTLVs(bcSeq[0].Body)
+			bc, err := ParseTLVs(bcSeq[0].Body, nil)
 			if err != nil {
 				return errors.New("malformed basicConstraints")
 			}
@@ -249,7 +264,7 @@ func parseExtensions(c *CertificateT, exts []byte) error {
 			}
 
 		case OIDIs(oid, oidKeyUsage):
-			kuSeq, err := ParseTLVs(val, TagBitString)
+			kuSeq, err := ParseTLVs(val, []byte{TagBitString})
 			if err != nil {
 				return errors.New("malformed keyUsage")
 			}
@@ -270,7 +285,7 @@ func parseExtensions(c *CertificateT, exts []byte) error {
 			}
 
 		case OIDIs(oid, oidSubjectAltName):
-			sanSeq, err := ParseTLVs(val, TagSequence)
+			sanSeq, err := ParseTLVs(val, []byte{TagSequence})
 			if err != nil {
 				return errors.New("malformed subjectAltName")
 			}
@@ -290,12 +305,12 @@ func parseExtensions(c *CertificateT, exts []byte) error {
 // parseSPKI parses a SubjectPublicKeyInfo for EC (P-256/P-384) or
 // Ed25519 keys.
 func parseSPKI(c *CertificateT, spki []byte) error {
-	spkiFields, err := ParseTLVs(spki, TagSequence, TagBitString)
+	spkiFields, err := ParseTLVs(spki, []byte{TagSequence, TagBitString})
 	if err != nil {
 		return errors.New("malformed public key")
 	}
 
-	algFields, err := ParseTLVs(spkiFields[0].Body)
+	algFields, err := ParseTLVs(spkiFields[0].Body, nil)
 	if err != nil || len(algFields) == 0 || algFields[0].Tag != TagOID {
 		return errors.New("public key without an algorithm")
 	}

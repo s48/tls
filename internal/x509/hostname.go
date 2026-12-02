@@ -93,7 +93,7 @@ func (c *CertificateT) MatchesHost(host string) bool {
 		return false
 	}
 
-	entries, err := ParseTLVs(c.SAN)
+	entries, err := ParseTLVs(c.SAN, nil)
 	if err != nil {
 		return false
 	}

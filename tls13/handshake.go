@@ -96,16 +96,32 @@ func constantTimeEqual(a, b []byte) bool {
 	return v == 0
 }
 
+// The extension types read so far from one extensions block, which
+// RFC 8446 section 4.2 forbids repeating. A block has few extensions,
+// so a list does.
+type extensionTypesT struct {
+	types []uint16
+}
+
+// add adds extType, returning false if it is already there.
+func (seen *extensionTypesT) add(extType uint16) bool {
+	for _, t := range seen.types {
+		if t == extType {
+			return false
+		}
+	}
+	seen.types = append(seen.types, extType)
+	return true
+}
+
 // readExtension reads the next extension out of an extensions block.
-// ok is false if it is truncated or repeats a type already in seen,
-// which RFC 8446 section 4.2 forbids.
-func readExtension(exts *readBufferT, seen map[uint16]bool) (extType uint16, ext *readBufferT, ok bool) {
+// ok is false if it is truncated or repeats a type already in seen.
+func readExtension(exts *readBufferT, seen *extensionTypesT) (extType uint16, ext *readBufferT, ok bool) {
 	extType = exts.u16()
 	ext = exts.sub(int(exts.u16()))
-	if exts.over || seen[extType] {
+	if exts.over || !seen.add(extType) {
 		return 0, nil, false
 	}
-	seen[extType] = true
 	return extType, ext, true
 }
 
@@ -162,7 +178,7 @@ func (core *ConnT) handleServerHello(msg []byte) {
 
 	var peer []byte
 	gotVersion := false
-	seen := map[uint16]bool{}
+	seen := &extensionTypesT{}
 
 	for 0 < exts.len() {
 		extType, ext, ok := readExtension(exts, seen)
@@ -259,7 +275,7 @@ func (core *ConnT) handleEncryptedExtensions(body []byte) {
 		return
 	}
 
-	seen := map[uint16]bool{}
+	seen := &extensionTypesT{}
 	for 0 < exts.len() {
 		extType, _, ok := readExtension(exts, seen)
 		if !ok {
@@ -319,7 +335,7 @@ func (core *ConnT) handleCertificateRequest(body []byte) {
 
 	gotSigAlgs := false
 	sigAlgOK := false
-	seen := map[uint16]bool{}
+	seen := &extensionTypesT{}
 	for 0 < exts.len() {
 		extType, ext, ok := readExtension(exts, seen)
 		if !ok {

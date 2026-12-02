@@ -89,7 +89,7 @@ func (core *ConnT) handleClientHello(body []byte) {
 	gotVersion := false
 	gotSigAlgs := false
 	sigAlgOK := false
-	seen := map[uint16]bool{}
+	seen := &extensionTypesT{}
 
 	for 0 < exts.len() {
 		extType, ext, ok := readExtension(exts, seen)
