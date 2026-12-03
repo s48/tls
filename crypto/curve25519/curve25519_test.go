@@ -70,21 +70,21 @@ func TestRFC7748Iterated(t *testing.T) {
 		step()
 	}
 	/*
-	want1000 := decode(t, "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51")
-	if k != want1000 {
-		t.Fatalf("after 1000 iterations: got %x, want %x", k, want1000)
-	}
+		want1000 := decode(t, "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51")
+		if k != want1000 {
+			t.Fatalf("after 1000 iterations: got %x, want %x", k, want1000)
+		}
 
-	if testing.Short() {
-		return
-	}
-	for i := 1000; i < 1000000; i++ {
-		step()
-	}
-	want1000000 := decode(t, "7c3911e0ab2586fd864497297e575e6f3bc601c0883c30df5f4dd2d24f665424")
-	if k != want1000000 {
-		t.Fatalf("after 1000000 iterations: got %x, want %x", k, want1000000)
-	}
+		if testing.Short() {
+			return
+		}
+		for i := 1000; i < 1000000; i++ {
+			step()
+		}
+		want1000000 := decode(t, "7c3911e0ab2586fd864497297e575e6f3bc601c0883c30df5f4dd2d24f665424")
+		if k != want1000000 {
+			t.Fatalf("after 1000000 iterations: got %x, want %x", k, want1000000)
+		}
 	*/
 }
 

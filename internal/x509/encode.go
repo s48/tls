@@ -57,9 +57,11 @@ func EncodeOID(raw []byte) []byte { return EncodeTLV(TagOID, raw) }
 
 // EncodeInteger encodes a non-negative big-endian magnitude.
 func EncodeInteger(v []byte) []byte {
-	for 1 < len(v) && v[0] == 0 {
-		v = v[1:]
+	i := 0
+	for i+1 < len(v) && v[i] == 0 {
+		i++
 	}
+	v = v[i:]
 	if len(v) == 0 {
 		v = []byte{0}
 	}

@@ -38,25 +38,27 @@ func (d *DigestT) addLength(bits uint64) {
 	}
 }
 
+// Write absorbs p, with 'index' the next part to write.
 func (d *DigestT) Write(p []byte) (int, error) {
 	total := len(p)
 	d.addLength(uint64(total) * 8)
+	index := 0
 	if 0 < d.nBuf {
 		n := copy(d.buf[d.nBuf:], p)
 		d.nBuf += n
-		p = p[n:]
+		index = n
 		if d.nBuf < BlockSize {
 			return total, nil
 		}
 		d.compress(d.buf[:])
 		d.nBuf = 0
 	}
-	for BlockSize <= len(p) {
-		d.compress(p[:BlockSize])
-		p = p[BlockSize:]
+	for BlockSize <= len(p)-index {
+		d.compress(p[index : index+BlockSize])
+		index += BlockSize
 	}
-	if 0 < len(p) {
-		d.nBuf = copy(d.buf[:], p)
+	if index < len(p) {
+		d.nBuf = copy(d.buf[:], p[index:])
 	}
 	return total, nil
 }

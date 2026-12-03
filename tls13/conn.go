@@ -86,7 +86,7 @@ type ConnT struct {
 	state    connStateT
 
 	outBufs [][]byte // bytes queued for the transport, drained by drainOut
-	appBuf []byte // decrypted application data queued, drained by ProcessIncoming
+	appBuf  []byte   // decrypted application data queued, drained by ProcessIncoming
 
 	err error
 
@@ -114,9 +114,9 @@ type ConnT struct {
 
 	// What CertificateVerify needs from the Certificate message before it:
 	// the peer's public key and the transcript hash through Certificate.
-	peerKey         peerKeyT
-	havePeerLeaf    bool
-	thPeerCerts     []byte
+	peerKey      peerKeyT
+	havePeerLeaf bool
+	thPeerCerts  []byte
 
 	// peerCertVerified reports whether the peer's CertificateVerify
 	// signature checked out. The Finished handlers fail without it.
@@ -356,13 +356,14 @@ func (core *ConnT) Send(appData []byte) ([]byte, error) {
 	if !core.Established() || !core.peerAuthOk {
 		return nil, errors.New("tls13: connection is not established")
 	}
-	for 0 < len(appData) {
-		n := len(appData)
+	// 'index' is the next part to send.
+	for index := 0; index < len(appData); {
+		n := len(appData) - index
 		if 16384 < n {
 			n = 16384
 		}
-		core.sendRecord(recApplicationData, appData[:n])
-		appData = appData[n:]
+		core.sendRecord(recApplicationData, appData[index:index+n])
+		index += n
 		if core.Failed() {
 			return core.drainOut(), core.err
 		}
@@ -441,37 +442,40 @@ func (core *ConnT) sendHandshake(hsType byte, body []byte) {
 // The caller must prepend the trailing bytes to what it passes next,
 // and must write the returned bytes even when there is an error, as
 // they include the alert.
+//
+// 'index' is the next data to process.
 func (core *ConnT) ProcessIncoming(data []byte) ([]byte, []byte, int, error) {
-	for 0 < len(data) && !core.Failed() && !core.Closed() {
-		remaining := core.processIncomingMessage(data)
-		if len(remaining) == len(data) {
+	index := 0
+	for index < len(data) && !core.Failed() && !core.Closed() {
+		n := core.processIncomingMessage(data[index:])
+		if n == 0 {
 			break
 		}
-		data = remaining
+		index += n
 	}
-	return core.drainOut(), core.drainApp(), len(data), core.Err()
+	return core.drainOut(), core.drainApp(), len(data) - index, core.Err()
 }
 
 // processIncomingMessage processes the record at the front of data and
-// returns data advanced past it, or unchanged if the record is
+// returns the number of bytes that it took, or zero if the record is
 // incomplete.
-func (core *ConnT) processIncomingMessage(data []byte) []byte {
+func (core *ConnT) processIncomingMessage(data []byte) int {
 	if len(data) < 5 {
-		return data
+		return 0
 	}
 	bodyLen := int(data[3])<<8 | int(data[4])
 	if maxRecord < bodyLen {
 		core.abort(alertRecordOverflow, "tls13: oversized record")
-		return data
+		return 0
 	}
 	if len(data) < 5+bodyLen {
-		return data
+		return 0
 	}
 
 	recType := data[0]
 	body := data[5 : 5+bodyLen]
 	core.processRecord(recType, body)
-	return data[5+bodyLen:]
+	return 5 + bodyLen
 }
 
 // processRecord handles one complete record.
@@ -563,18 +567,19 @@ func (core *ConnT) processPlaintextRecord(recType byte, body []byte) {
 }
 
 // feedHandshake reassembles handshake messages, which may span records
-// or share one, and dispatches them.
+// or share one, and dispatches them.  'index' is the next data to process.
 func (core *ConnT) feedHandshake(p []byte) {
-	for 0 < len(p) && !core.Failed() {
+	index := 0
+	for index < len(p) && !core.Failed() {
 
 		if !core.hsInBody {
 			take := 4 - core.hsHeaderLen
-			if len(p) < take {
-				take = len(p)
+			if len(p)-index < take {
+				take = len(p) - index
 			}
-			copy(core.hsHeader[core.hsHeaderLen:], p[:take])
+			copy(core.hsHeader[core.hsHeaderLen:], p[index:index+take])
 			core.hsHeaderLen += take
-			p = p[take:]
+			index += take
 
 			if core.hsHeaderLen < 4 {
 				return
@@ -601,7 +606,7 @@ func (core *ConnT) feedHandshake(p []byte) {
 			core.lastHSType = core.hsType
 
 			if core.hsNeed == 0 {
-				core.processHandshakeMsg(nil, len(p))
+				core.processHandshakeMsg(nil, len(p)-index)
 				core.hsInBody = false
 			}
 
@@ -609,18 +614,18 @@ func (core *ConnT) feedHandshake(p []byte) {
 		}
 
 		take := core.hsNeed - core.hsAccum
-		if len(p) < take {
-			take = len(p)
+		if len(p)-index < take {
+			take = len(p) - index
 		}
 
-		core.transcript.Write(p[:take])
-		core.hsBody.Write(p[:take]) // can't fail: hsNeed already checked against Cap()
+		core.transcript.Write(p[index : index+take])
+		core.hsBody.Write(p[index : index+take]) // can't fail: hsNeed already checked against Cap()
 
 		core.hsAccum += take
-		p = p[take:]
+		index += take
 
 		if core.hsAccum == core.hsNeed {
-			core.processHandshakeMsg(core.hsBody.Bytes(), len(p))
+			core.processHandshakeMsg(core.hsBody.Bytes(), len(p)-index)
 			core.hsInBody = false
 			core.hsAccum = 0
 		}

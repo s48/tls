@@ -86,9 +86,11 @@ func compress(state *[8]uint32, block []byte) {
 	state[7] += h
 }
 
+// Write absorbs p, with 'index' the next part to write.
 func (d *DigestT) Write(p []byte) (int, error) {
 	total := len(p)
 	d.count += uint64(len(p))
+	index := 0
 
 	if 0 < d.bufLen {
 		n := BlockSize - d.bufLen
@@ -97,21 +99,21 @@ func (d *DigestT) Write(p []byte) (int, error) {
 		}
 		copy(d.buf[d.bufLen:], p[:n])
 		d.bufLen += n
-		p = p[n:]
+		index = int(n)
 		if d.bufLen == BlockSize {
 			compress(&d.state, d.buf[:])
 			d.bufLen = 0
 		}
 	}
 
-	for BlockSize <= len(p) {
-		compress(&d.state, p[:BlockSize])
-		p = p[BlockSize:]
+	for BlockSize <= len(p)-index {
+		compress(&d.state, p[index:index+BlockSize])
+		index += BlockSize
 	}
 
-	if 0 < len(p) {
-		copy(d.buf[:], p)
-		d.bufLen = uint32(len(p))
+	if index < len(p) {
+		copy(d.buf[:], p[index:])
+		d.bufLen = uint32(len(p) - index)
 	}
 
 	return total, nil

@@ -117,10 +117,11 @@ func scalarMult(w *workT, dst *affinePointT, k *bignum.IntT, p *affinePointT) {
 }
 
 func trimLeadingZeros(b []byte) []byte {
-	for 0 < len(b) && b[0] == 0 {
-		b = b[1:]
+	i := 0
+	for i < len(b) && b[i] == 0 {
+		i++
 	}
-	return b
+	return b[i:]
 }
 
 // Verify checks an ECDSA signature. point is an uncompressed SEC1

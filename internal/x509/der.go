@@ -178,20 +178,22 @@ type TLVT struct {
 // elements. It returns an error if any is malformed, or, when tags are
 // given, if they do not match (see Tags). tags is a slice rather than
 // variadic, as the device's compiler does not support variadic calls.
+//
+// 'index' is where the next element starts.
 func ParseTLVs(body []byte, tags []byte) ([]TLVT, error) {
 	var out []TLVT
-	rest := body
-	for !Done(rest) {
-		tag, hdr, length, ok := readHeader(rest)
+	for index := 0; index < len(body); {
+		tag, hdr, length, ok := readHeader(body[index:])
 		if !ok {
 			return nil, errors.New("der: malformed element")
 		}
+		nextIndex := index + hdr + length
 		out = append(out, TLVT{
 			Tag:   tag,
-			Body:  rest[hdr : hdr+length],
-			Whole: rest[:hdr+length],
+			Body:  body[index+hdr : nextIndex],
+			Whole: body[index:nextIndex],
 		})
-		rest = rest[hdr+length:]
+		index = nextIndex
 	}
 	if 0 < len(tags) && !Tags(out, tags) {
 		return nil, errors.New("der: unexpected element shape")
