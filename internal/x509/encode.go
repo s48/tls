@@ -49,8 +49,8 @@ func concatBytes(parts [][]byte) []byte {
 
 // EncodeSequence and EncodeSet wrap the concatenation of parts in a
 // SEQUENCE or SET.
-func EncodeSequence(parts ...[]byte) []byte { return EncodeTLV(TagSequence, concatBytes(parts)) }
-func EncodeSet(parts ...[]byte) []byte      { return EncodeTLV(TagSet, concatBytes(parts)) }
+func EncodeSequence(parts [][]byte) []byte { return EncodeTLV(TagSequence, concatBytes(parts)) }
+func EncodeSet(parts [][]byte) []byte      { return EncodeTLV(TagSet, concatBytes(parts)) }
 
 // EncodeOID adds an OID tag and length to raw.
 func EncodeOID(raw []byte) []byte { return EncodeTLV(TagOID, raw) }
@@ -153,46 +153,46 @@ func EncodeCtxPrimitive(n byte, body []byte) []byte { return EncodeTLV(CtxPrimit
 func BuildSelfSignedEd25519(host string, pub [32]byte, seed [32]byte, serial []byte, notBefore, notAfter int64) ([]byte, error) {
 	version := EncodeCtx(0, EncodeInteger([]byte{2})) // v3
 
-	sigAlgID := EncodeSequence(EncodeOID(oidEd25519)) // no parameters, per RFC 8410
+	sigAlgID := EncodeSequence([][]byte{EncodeOID(oidEd25519)}) // no parameters, per RFC 8410
 
 	// Issuer and Subject are the same bytes, as it is self-signed.
-	name := EncodeSequence(EncodeSet(EncodeSequence(
+	name := EncodeSequence([][]byte{EncodeSet([][]byte{EncodeSequence([][]byte{
 		EncodeOID(oidCN),
 		EncodeTLV(TagUTF8String, []byte(host)),
-	)))
+	})})})
 
-	validity := EncodeSequence(EncodeUTCTime(notBefore), EncodeUTCTime(notAfter))
+	validity := EncodeSequence([][]byte{EncodeUTCTime(notBefore), EncodeUTCTime(notAfter)})
 
-	spki := EncodeSequence(
-		EncodeSequence(EncodeOID(oidEd25519)),
+	spki := EncodeSequence([][]byte{
+		EncodeSequence([][]byte{EncodeOID(oidEd25519)}),
 		EncodeBitString(pub[:], 0),
-	)
+	})
 
-	basicConstraintsValue := EncodeSequence(EncodeBoolean(true)) // cA, no pathLenConstraint
-	basicConstraintsExt := EncodeSequence(
+	basicConstraintsValue := EncodeSequence([][]byte{EncodeBoolean(true)}) // cA, no pathLenConstraint
+	basicConstraintsExt := EncodeSequence([][]byte{
 		EncodeOID(oidBasicConstraints),
 		EncodeBoolean(true), // critical
 		EncodeTLV(TagOctetString, basicConstraintsValue),
-	)
+	})
 
 	// digitalSignature (bit 0) and keyCertSign (bit 5), with 2 unused bits.
 	keyUsageValue := EncodeBitString([]byte{0x84}, 2)
-	keyUsageExt := EncodeSequence(
+	keyUsageExt := EncodeSequence([][]byte{
 		EncodeOID(oidKeyUsage),
 		EncodeBoolean(true), // critical
 		EncodeTLV(TagOctetString, keyUsageValue),
-	)
+	})
 
-	sanValue := EncodeSequence(EncodeCtxPrimitive(2, []byte(host))) // [2] dNSName
-	sanExt := EncodeSequence(
+	sanValue := EncodeSequence([][]byte{EncodeCtxPrimitive(2, []byte(host))}) // [2] dNSName
+	sanExt := EncodeSequence([][]byte{
 		EncodeOID(oidSubjectAltName),
 		// not critical: no BOOLEAN field
 		EncodeTLV(TagOctetString, sanValue),
-	)
+	})
 
-	extensions := EncodeCtx(3, EncodeSequence(basicConstraintsExt, keyUsageExt, sanExt))
+	extensions := EncodeCtx(3, EncodeSequence([][]byte{basicConstraintsExt, keyUsageExt, sanExt}))
 
-	tbs := EncodeSequence(
+	tbs := EncodeSequence([][]byte{
 		version,
 		EncodeInteger(serial),
 		sigAlgID,
@@ -201,15 +201,15 @@ func BuildSelfSignedEd25519(host string, pub [32]byte, seed [32]byte, serial []b
 		name, // subject
 		spki,
 		extensions,
-	)
+	})
 
 	sig := ed25519.Sign(seed, tbs)
 
-	cert := EncodeSequence(
+	cert := EncodeSequence([][]byte{
 		tbs,
 		sigAlgID, // outer signatureAlgorithm, identical to the inner one
 		EncodeBitString(sig[:], 0),
-	)
+	})
 
 	return cert, nil
 }
@@ -220,45 +220,45 @@ func BuildSelfSignedEd25519(host string, pub [32]byte, seed [32]byte, serial []b
 func BuildSignedEd25519(cn string, pub [32]byte, issuerSubject []byte, issuerSeed [32]byte, serial []byte, notBefore, notAfter int64) ([]byte, error) {
 	version := EncodeCtx(0, EncodeInteger([]byte{2})) // v3
 
-	sigAlgID := EncodeSequence(EncodeOID(oidEd25519)) // no parameters, per RFC 8410
+	sigAlgID := EncodeSequence([][]byte{EncodeOID(oidEd25519)}) // no parameters, per RFC 8410
 
-	subject := EncodeSequence(EncodeSet(EncodeSequence(
+	subject := EncodeSequence([][]byte{EncodeSet([][]byte{EncodeSequence([][]byte{
 		EncodeOID(oidCN),
 		EncodeTLV(TagUTF8String, []byte(cn)),
-	)))
+	})})})
 
-	validity := EncodeSequence(EncodeUTCTime(notBefore), EncodeUTCTime(notAfter))
+	validity := EncodeSequence([][]byte{EncodeUTCTime(notBefore), EncodeUTCTime(notAfter)})
 
-	spki := EncodeSequence(
-		EncodeSequence(EncodeOID(oidEd25519)),
+	spki := EncodeSequence([][]byte{
+		EncodeSequence([][]byte{EncodeOID(oidEd25519)}),
 		EncodeBitString(pub[:], 0),
-	)
+	})
 
-	basicConstraintsValue := EncodeSequence(EncodeBoolean(false)) // not a CA
-	basicConstraintsExt := EncodeSequence(
+	basicConstraintsValue := EncodeSequence([][]byte{EncodeBoolean(false)}) // not a CA
+	basicConstraintsExt := EncodeSequence([][]byte{
 		EncodeOID(oidBasicConstraints),
 		EncodeBoolean(true), // critical
 		EncodeTLV(TagOctetString, basicConstraintsValue),
-	)
+	})
 
 	// digitalSignature (bit 0) only.
 	keyUsageValue := EncodeBitString([]byte{0x80}, 7)
-	keyUsageExt := EncodeSequence(
+	keyUsageExt := EncodeSequence([][]byte{
 		EncodeOID(oidKeyUsage),
 		EncodeBoolean(true), // critical
 		EncodeTLV(TagOctetString, keyUsageValue),
-	)
+	})
 
-	sanValue := EncodeSequence(EncodeCtxPrimitive(2, []byte(cn))) // [2] dNSName
-	sanExt := EncodeSequence(
+	sanValue := EncodeSequence([][]byte{EncodeCtxPrimitive(2, []byte(cn))}) // [2] dNSName
+	sanExt := EncodeSequence([][]byte{
 		EncodeOID(oidSubjectAltName),
 		// not critical: no BOOLEAN field
 		EncodeTLV(TagOctetString, sanValue),
-	)
+	})
 
-	extensions := EncodeCtx(3, EncodeSequence(basicConstraintsExt, keyUsageExt, sanExt))
+	extensions := EncodeCtx(3, EncodeSequence([][]byte{basicConstraintsExt, keyUsageExt, sanExt}))
 
-	tbs := EncodeSequence(
+	tbs := EncodeSequence([][]byte{
 		version,
 		EncodeInteger(serial),
 		sigAlgID,
@@ -267,15 +267,15 @@ func BuildSignedEd25519(cn string, pub [32]byte, issuerSubject []byte, issuerSee
 		subject,
 		spki,
 		extensions,
-	)
+	})
 
 	sig := ed25519.Sign(issuerSeed, tbs)
 
-	cert := EncodeSequence(
+	cert := EncodeSequence([][]byte{
 		tbs,
 		sigAlgID, // outer signatureAlgorithm, identical to the inner one
 		EncodeBitString(sig[:], 0),
-	)
+	})
 
 	return cert, nil
 }
